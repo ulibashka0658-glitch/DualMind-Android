@@ -32,6 +32,7 @@ export default function DiagnosticsSettingsGroup() {
   const { language } = useUiLanguage();
   const { colorScheme } = useSystem();
   const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const sharing = useRef(false);
   const llm = useLLM();
   const [slowCleanup, setSlowCleanup] = useState(false);
@@ -274,7 +275,10 @@ export default function DiagnosticsSettingsGroup() {
 
   return (
     <View style={styles.view}>
-      <Text style={styles.title}>{t("Диагностика и подключение", "Diagnostics and connection")}</Text>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 8 }}>
+        <Text style={styles.title}>{t("Диагностика и подключение", "Diagnostics and connection")}</Text>
+        <Text style={styles.body}>{expanded ? t("Свернуть", "Collapse") : t("Развернуть", "Expand")}</Text>
+      </Pressable>
       <Text style={styles.body}>{t("Удалённое управление: не подключено. Диагностика остаётся на устройстве, пока вы сами не решите поделиться ею.", "Remote control: not connected. Diagnostics stay on your device unless you choose to share them.")}</Text>
       <Text style={styles.body}>{t("Источник модели", "Model provider")}: {llm.type} · {llm.busy ? t("занят", "busy") : llm.ready ? t("готов", "ready") : t("не готов", "not ready")}</Text>
       {llm.busy && slowCleanup && (
@@ -282,36 +286,40 @@ export default function DiagnosticsSettingsGroup() {
           {t("Выгрузка модели затянулась. Дождитесь освобождения ресурсов. Если приложение не отвечает, перезапустите его.", "Model cleanup is taking longer than expected. Wait for resources to be released. If the app is unresponsive, restart it.")}
         </Text>
       )}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("Поделиться диагностикой", "Share diagnostics")}
-        disabled={busy}
-        onPress={shareDiagnostics}
-        style={styles.button}
-      >
-        <Text style={styles.buttonText}>{t("Поделиться сведениями об устройстве", "Share device diagnostics")}</Text>
-      </Pressable>
-      <Pressable accessibilityRole="button" disabled={busy} onPress={runLocalCheck} style={styles.button}>
-        <Text style={styles.buttonText}>{t("Проверить локальные команды", "Check local commands")}</Text>
-      </Pressable>
-      <Pressable accessibilityRole="button" disabled={busy} onPress={runConsentCheck} style={styles.button}>
-        <Text style={styles.buttonText}>{t("Проверить подтверждение команд", "Check command confirmation")}</Text>
-      </Pressable>
-      {llm.busy && llm.ready && (
-        <Pressable accessibilityRole="button" disabled={busy} onPress={() => runModelLifecycle("stop")} style={styles.button}>
-          <Text style={styles.buttonText}>{t("Запросить остановку генерации", "Request generation stop")}</Text>
-        </Pressable>
+      {expanded && (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("Поделиться диагностикой", "Share diagnostics")}
+            disabled={busy}
+            onPress={shareDiagnostics}
+            style={styles.button}
+          >
+            <Text style={styles.buttonText}>{t("Поделиться сведениями об устройстве", "Share device diagnostics")}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" disabled={busy} onPress={runLocalCheck} style={styles.button}>
+            <Text style={styles.buttonText}>{t("Проверить локальные команды", "Check local commands")}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" disabled={busy} onPress={runConsentCheck} style={styles.button}>
+            <Text style={styles.buttonText}>{t("Проверить подтверждение команд", "Check command confirmation")}</Text>
+          </Pressable>
+          {llm.busy && llm.ready && (
+            <Pressable accessibilityRole="button" disabled={busy} onPress={() => runModelLifecycle("stop")} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Запросить остановку генерации", "Request generation stop")}</Text>
+            </Pressable>
+          )}
+          {llm.type === "Llama" && !!llm.modelKey && (
+            <Pressable accessibilityRole="button" disabled={busy || llm.busy} onPress={() => runModelLifecycle("unload")} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Выгрузить модель", "Unload model")}</Text>
+            </Pressable>
+          )}
+          {availableModels().map(id => (
+            <Pressable key={id} accessibilityRole="button" disabled={busy || llm.busy} onPress={() => selectRealModel(id)} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Выбрать модель: ", "Select model: ")}{id}</Text>
+            </Pressable>
+          ))}
+        </>
       )}
-      {llm.type === "Llama" && !!llm.modelKey && (
-        <Pressable accessibilityRole="button" disabled={busy || llm.busy} onPress={() => runModelLifecycle("unload")} style={styles.button}>
-          <Text style={styles.buttonText}>{t("Выгрузить модель", "Unload model")}</Text>
-        </Pressable>
-      )}
-      {availableModels().map(id => (
-        <Pressable key={id} accessibilityRole="button" disabled={busy || llm.busy} onPress={() => selectRealModel(id)} style={styles.button}>
-          <Text style={styles.buttonText}>{t("Выбрать модель: ", "Select model: ")}{id}</Text>
-        </Pressable>
-      ))}
     </View>
   );
 }
