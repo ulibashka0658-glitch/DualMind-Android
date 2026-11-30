@@ -29,6 +29,7 @@ afterEach(() => { jest.restoreAllMocks(); mockSetModel.mockClear(); mockStop.moc
 test.each(["allow", "cancel", "dismiss"] as const)("consent UI: %s", async choice => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
   const screen = render(<DiagnosticsSettingsGroup />);
+  fireEvent.press(screen.getByText("Expand"));
   fireEvent.press(screen.getByText("Check command confirmation"));
   await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
   const [, , buttons, options] = alert.mock.calls[0];
@@ -47,6 +48,7 @@ test.each(["allow", "cancel", "dismiss"] as const)("consent UI: %s", async choic
 test("local read commands return current model state and list", async () => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
   const screen = render(<DiagnosticsSettingsGroup />);
+  fireEvent.press(screen.getByText("Expand"));
   fireEvent.press(screen.getByText("Check local commands"));
   await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
   const report = JSON.parse(alert.mock.calls[0][1] ?? "[]");
@@ -60,6 +62,7 @@ test("local read commands return current model state and list", async () => {
 test.each(["Allow", "Cancel"] as const)("unload consent: %s", async choice => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
   const screen = render(<DiagnosticsSettingsGroup />);
+  fireEvent.press(screen.getByText("Expand"));
   fireEvent.press(screen.getByText("Unload model"));
   await act(async () => {
     alert.mock.calls[0][2]?.find(b => b.text === choice)?.onPress?.();
@@ -75,6 +78,7 @@ test.each(["Allow", "Cancel"] as const)("stop consent: %s", async choice => {
   mockBusy = true;
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
   const screen = render(<DiagnosticsSettingsGroup />);
+  fireEvent.press(screen.getByText("Expand"));
   fireEvent.press(screen.getByText("Request generation stop"));
   await act(async () => {
     alert.mock.calls[0][2]?.find(b => b.text === choice)?.onPress?.();
@@ -88,6 +92,7 @@ test.each(["Allow", "Cancel"] as const)("stop consent: %s", async choice => {
 test("unload rejects model changed during confirmation", async () => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
   const screen = render(<DiagnosticsSettingsGroup />);
+  fireEvent.press(screen.getByText("Expand"));
   fireEvent.press(screen.getByText("Unload model"));
   mockModelKey = "other-model";
   screen.rerender(<DiagnosticsSettingsGroup />);
@@ -97,4 +102,13 @@ test("unload rejects model changed during confirmation", async () => {
   await waitFor(() => expect(alert).toHaveBeenCalledTimes(2));
   expect(JSON.parse(alert.mock.calls[1][1] ?? "{}")).toMatchObject({ ok: false, error: "command_failed" });
   expect(mockSetModel).not.toHaveBeenCalled();
+});
+
+test("diagnostic controls are collapsed initially and can be toggled", () => {
+  const screen = render(<DiagnosticsSettingsGroup />);
+  expect(screen.queryByText("Check local commands")).toBeNull();
+  fireEvent.press(screen.getByText("Expand"));
+  expect(screen.getByText("Check local commands")).toBeTruthy();
+  fireEvent.press(screen.getByText("Collapse"));
+  expect(screen.queryByText("Check local commands")).toBeNull();
 });
