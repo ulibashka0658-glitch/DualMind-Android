@@ -2,6 +2,7 @@ import ChatButton from "@/components/buttons/chat-button";
 import { MaterialIconButton } from "@/components/buttons/icon-button";
 import ConfirmView from "@/components/views/confirm-view";
 import { useChat, useSystem } from "@/context";
+import { retainArchivedMappings } from "@/utilities/archived-mappings";
 import { validateMappings } from "@/utilities/mappings";
 import { randomUUID } from "expo-crypto";
 import * as DocumentPicker from "expo-document-picker";
@@ -50,7 +51,7 @@ function DrawerContent() {
   const clearChats = () => {
     setShowClearConfirm(false);
     setRoot(undefined);
-    setMappings({});
+    setMappings(retainArchivedMappings);
   };
 
   const createChat = () => {
@@ -132,7 +133,7 @@ function DrawerContent() {
             icon="delete"
             style={styles.button}
             size={24}
-            disabled={activeRoots.length === 0}
+            disabled={showArchive || activeRoots.length === 0}
             onPress={() => setShowClearConfirm(true)}
           />
           <MaterialIconButton
@@ -154,7 +155,7 @@ function DrawerContent() {
         confirmTestID="clear-chats-confirm-button"
         cancelTestID="clear-chats-cancel-button"
         visible={showClearConfirm}
-        message="Are you sure you want to clear all chats? This action cannot be undone."
+        message="Удалить все активные чаты? Архив сохранится. Это действие нельзя отменить."
         onConfirm={clearChats}
         onCancel={() => setShowClearConfirm(false)}
       />
