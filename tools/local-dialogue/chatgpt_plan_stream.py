@@ -13,12 +13,14 @@ class PlanStreamError(ValueError):
 def collect_plan_text(
     chunks: Iterable[bytes], *, cancelled: Callable[[], bool] = lambda: False
 ) -> str:
-    """Accept LF/CRLF framing; never return partial text as a completed turn."""
+    """Accept a single text component with a matching completed message."""
     pending = bytearray()
     data = []
     event_name = None
     wire_bytes = text_bytes = 0
     parts = []
+    item_id = None
+    last_sequence = -1
     source = iter(chunks)
     while True:
         if cancelled():
@@ -69,7 +71,21 @@ def collect_plan_text(
             if kind in {"error", "response.failed", "response.incomplete", "response.cancelled",
                         "response.refusal.delta", "response.refusal.done"}:
                 raise PlanStreamError("response did not complete as text")
+            if kind in {"response.output_text.delta", "response.completed"}:
+                sequence = payload.get("sequence_number")
+                if type(sequence) is not int or sequence <= last_sequence:
+                    raise PlanStreamError("invalid event order")
+                last_sequence = sequence
             if kind == "response.output_text.delta":
+                incoming_id = payload.get("item_id")
+                output_index = payload.get("output_index")
+                content_index = payload.get("content_index")
+                if (not isinstance(incoming_id, str) or not incoming_id
+                        or type(output_index) is not int or output_index != 0
+                        or type(content_index) is not int or content_index != 0
+                        or (item_id is not None and incoming_id != item_id)):
+                    raise PlanStreamError("unsupported text stream component")
+                item_id = incoming_id
                 delta = payload.get("delta")
                 if not isinstance(delta, str):
                     raise PlanStreamError("invalid text delta")
@@ -85,5 +101,21 @@ def collect_plan_text(
                 if (not isinstance(response, dict) or response.get("status") != "completed"
                         or not any(parts)):
                     raise PlanStreamError("no completed text")
-                return "".join(parts)
+                output = response.get("output")
+                if not isinstance(output, list) or len(output) != 1:
+                    raise PlanStreamError("expected one output message")
+                item = output[0]
+                if (not isinstance(item, dict) or item.get("type") != "message"
+                        or item.get("role") != "assistant" or item.get("id") != item_id
+                        or item.get("status") != "completed"):
+                    raise PlanStreamError("final output message does not match stream")
+                content = item.get("content")
+                if not isinstance(content, list) or len(content) != 1:
+                    raise PlanStreamError("expected one output text component")
+                result = "".join(parts)
+                final = content[0]
+                if (not isinstance(final, dict) or final.get("type") != "output_text"
+                        or final.get("text") != result):
+                    raise PlanStreamError("final text does not match stream")
+                return result
     raise PlanStreamError("stream ended without completion")
