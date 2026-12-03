@@ -41,9 +41,19 @@ class RecommendationEnvelopeTests(unittest.TestCase):
         for invalid in (dict(item, status="verified"), dict(item, execute=True),
                         dict(item, schema_version=True), dict(item, schema_version=2),
                         dict(item, source=dict(item["source"], comment_id=True)),
+                        dict(item, source=dict(item["source"], comment_id=11.0)),
                         dict(item, source=dict(item["source"], issue=5.0))):
             with self.assertRaises(EnvelopeError):
                 self.parse(invalid)
+
+    def test_exact_unicode_byte_limit_round_trips(self):
+        for body in ("я" * 8192, "🙂" * 4096):
+            item = make_envelope(body, 11, SCOPE)
+            for ensure_ascii in (True, False):
+                raw = json.dumps(item, ensure_ascii=ensure_ascii).encode("utf-8")
+                self.assertEqual(parse_envelope(raw, SCOPE), item)
+            with self.assertRaises(EnvelopeError):
+                make_envelope(body + "x", 11, SCOPE)
 
     def test_duplicate_invalid_or_oversized_input(self):
         item = make_envelope("proposal", 11, SCOPE)
