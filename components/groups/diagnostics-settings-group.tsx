@@ -101,6 +101,22 @@ export default function DiagnosticsSettingsGroup() {
     }
   };
 
+  const runExpoCheck = async () => {
+    if (!__DEV__ || sharing.current) return;
+    sharing.current = true;
+    setBusy(true);
+    try {
+      const { runExpoLoopbackDiagnostic } = await import("@/context/language-model/expo-loopback-diagnostic");
+      showCopyableResult(t("Проверка локального HTTP", "Local HTTP diagnostic"),
+        await runExpoLoopbackDiagnostic());
+    } catch {
+      Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
+    } finally {
+      sharing.current = false;
+      setBusy(false);
+    }
+  };
+
   const runConsentCheck = async () => {
     if (sharing.current) return;
     sharing.current = true;
@@ -300,6 +316,11 @@ export default function DiagnosticsSettingsGroup() {
           <Pressable accessibilityRole="button" disabled={busy} onPress={runLocalCheck} style={styles.button}>
             <Text style={styles.buttonText}>{t("Проверить локальные команды", "Check local commands")}</Text>
           </Pressable>
+          {__DEV__ && (
+            <Pressable accessibilityRole="button" disabled={busy} onPress={runExpoCheck} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Тест отмены локального HTTP", "Test local HTTP cancellation")}</Text>
+            </Pressable>
+          )}
           <Pressable accessibilityRole="button" disabled={busy} onPress={runConsentCheck} style={styles.button}>
             <Text style={styles.buttonText}>{t("Проверить подтверждение команд", "Check command confirmation")}</Text>
           </Pressable>

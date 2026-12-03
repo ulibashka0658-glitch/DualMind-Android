@@ -92,7 +92,11 @@ export async function readBoundedResponseStream(
     if (reader) {
       const activeReader = reader;
       discard(() => activeReader.cancel());
-      activeReader.releaseLock();
+      try {
+        activeReader.releaseLock();
+      } catch {
+        // Do not replace the original transport failure with a cleanup error.
+      }
     } else if (opened.body) {
       const unusedBody = opened.body;
       discard(() => unusedBody.cancel());
