@@ -51,11 +51,15 @@ class PlanStreamTests(unittest.TestCase):
         with self.assertRaisesRegex(PlanStreamError, "interrupted"):
             collect_plan_text(source())
 
-    def test_wrong_event_or_status_is_rejected(self):
-        for bad in (b'event: wrong\ndata: {"type":"response.completed"}\n\n',
-                    event("response.completed", response={"status": "failed"})):
-            with self.subTest(bad=bad), self.assertRaises(PlanStreamError):
-                collect_plan_text([delta("part") + bad])
+    def test_wrong_event_type_is_rejected(self):
+        bad = b'event: wrong\ndata: {"type":"response.completed"}\n\n'
+        with self.assertRaisesRegex(PlanStreamError, "type mismatch"):
+            collect_plan_text([delta("part") + bad])
+
+    def test_wrong_final_status_with_valid_sequence_is_rejected(self):
+        bad = event("response.completed", sequence_number=2, response={"status": "failed"})
+        with self.assertRaisesRegex(PlanStreamError, "no completed text"):
+            collect_plan_text([delta("part") + bad])
 
     def test_caps_output_not_server_tokens(self):
         with self.assertRaisesRegex(PlanStreamError, "byte limit"):
