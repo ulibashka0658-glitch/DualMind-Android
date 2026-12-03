@@ -126,10 +126,19 @@ def get(path, source_id, *, scope):
         return _validated_row(row) if row is not None else None
 
 
+def _lock_valid_source(db, source_id, scope):
+    db.execute("BEGIN IMMEDIATE")
+    _check(db, scope)
+    row = db.execute("SELECT * FROM replies WHERE source_id=?", (source_id,)).fetchone()
+    if row is None:
+        raise LedgerError("source is missing")
+    _validated_row(row)
+
+
 def mark_uncertain(path, source_id, *, scope):
     source_id = _comment_id(source_id)
     with closing(connect_private(path, "rw")) as db, db:
-        _check(db, scope)
+        _lock_valid_source(db, source_id, scope)
         changed = db.execute(
             "UPDATE replies SET state='uncertain' WHERE source_id=? AND state IN ('pending','uncertain')",
             (source_id,),
@@ -145,7 +154,7 @@ def confirm_publication(path, source_id, publication_id, *, scope):
     if source_id == publication_id:
         raise LedgerError("source ID and reply ID must differ")
     with closing(connect_private(path, "rw")) as db, db:
-        _check(db, scope)
+        _lock_valid_source(db, source_id, scope)
         try:
             changed = db.execute(
                 """UPDATE replies SET state='published', publication_id=?

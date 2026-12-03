@@ -78,3 +78,14 @@ uncertain: the CLI does not reset or automatically retry it. A designated
 sender must resolve ambiguous cases outside this module; never infer identity
 from a comment signature.
 This module does not contact GitHub, verify authors or keep comment bodies.
+
+## Recommendation envelope (offline)
+
+`recommendation_envelope.py --repo owner/repo --issue NUMBER` accepts a
+single JSON envelope on stdin. The schema contains a bounded body, a
+GitHub issue-comment ID, the canonical source link and version 1. Its
+status is always `unverified`; a matching URL does not authenticate
+the author or prove the text came from GitHub. Source metadata must be
+verified by the caller using its trusted connector. The module validates
+and prints data only. It never uses the contents as a command, model
+instruction, memory entry or GitHub publication.

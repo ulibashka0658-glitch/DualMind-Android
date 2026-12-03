@@ -77,6 +77,19 @@ class IssueLedgerTests(unittest.TestCase):
         with self.assertRaises(LedgerError):
             get(self.path, 10)
 
+    def test_writes_leave_corrupt_row_unmodified(self):
+        self.assertTrue(claim(self.path, 10))
+        with sqlite3.connect(self.path) as db:
+            db.execute("PRAGMA ignore_check_constraints = ON")
+            db.execute("UPDATE replies SET state='pending', publication_id=20 WHERE source_id=10")
+        for change in (lambda: mark_uncertain(self.path, 10),
+                       lambda: confirm_publication(self.path, 10, 20)):
+            with self.assertRaises(LedgerError):
+                change()
+        with sqlite3.connect(self.path) as db:
+            row = db.execute("SELECT state, publication_id FROM replies WHERE source_id=10").fetchone()
+        self.assertEqual(row, ("pending", 20))
+
     def test_explicit_legacy_binding_preserves_confirmed_reply(self):
         self.assertTrue(claim(self.path, 10))
         confirm_publication(self.path, 10, 20)
