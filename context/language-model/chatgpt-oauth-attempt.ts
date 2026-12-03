@@ -9,7 +9,7 @@ type BeginResult = {
   authorizationClientId: string;
 };
 type ExchangeFields = { code: string; verifier: string; nonce: string; redirectUri: string };
-type CallbackResult =
+export type CallbackResult =
   | (ExchangeFields & { kind: "registration-candidate"; candidateClientId: string })
   | (ExchangeFields & { kind: "code"; clientId: string })
   | { kind: "denied" };
