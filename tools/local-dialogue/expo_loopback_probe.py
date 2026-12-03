@@ -40,7 +40,8 @@ class ProbeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b'data: "fixture"\n\n')
                 self.wfile.flush()
             readable, _, _ = select.select([self.connection], [], [], 6)
-            if readable and not self.server.timed_out and not self.connection.recv(1, socket.MSG_PEEK):
+            closed = readable and not self.connection.recv(1, socket.MSG_PEEK)
+            if closed and not self.server.timed_out:
                 print(f"{label}: peer-closed", flush=True)
             else:
                 print(f"{label}: peer-close-not-observed", flush=True)
