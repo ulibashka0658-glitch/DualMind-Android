@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { readMockStream } from "./chatgpt_plan_mock_transport.mjs";
 
-async function withMock(handler, run) {
+async function withMock(handler, run, expectedCalls = 1) {
   let calls = 0;
   let entered, disconnected;
   const arrived = new Promise((resolve) => { entered = resolve; });
@@ -21,7 +21,7 @@ async function withMock(handler, run) {
   await listening;
   try {
     await run({ port: server.address().port, arrived, closed });
-    assert.equal(calls, 1, "no retry or redirect");
+    assert.equal(calls, expectedCalls, "no retry or redirect");
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -34,11 +34,15 @@ function stall(_request, response) {
 }
 
 test("caller cancellation aborts the connection while body is stalled", { timeout: 5000 }, async () => {
-  await withMock(stall, async ({ port, arrived, closed }) => {
+  await withMock(stall, async ({ port, closed }) => {
     const controller = new AbortController();
-    const result = readMockStream({ port, signal: controller.signal, timeoutMs: 2000 });
-    const check = assert.rejects(result, /mock request cancelled/);
-    await arrived;
+    let received;
+    const accepted = new Promise((resolve) => { received = resolve; });
+    const result = readMockStream({
+      port, signal: controller.signal, timeoutMs: 2000, onAcceptedChunk: received,
+    });
+    const check = assert.rejects(result, /request cancelled/);
+    await accepted;
     controller.abort();
     await check;
     await closed;
@@ -72,6 +76,32 @@ test("successful stream delivers bytes and no authorization header", { timeout: 
     response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
     response.end("data: ответ\n\n");
   }, async ({ port }) => {
-    assert.equal((await readMockStream({ port })).toString("utf8"), "data: ответ\n\n");
+    assert.equal(new TextDecoder().decode(await readMockStream({ port })), "data: ответ\n\n");
+  });
+});
+
+
+test("pre-cancelled signal sends no request", { timeout: 5000 }, async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await withMock(stall, async ({ port }) => {
+    await assert.rejects(readMockStream({ port, signal: controller.signal }), /request cancelled/);
+  }, 0);
+});
+
+test("wrong content type is rejected", { timeout: 5000 }, async () => {
+  await withMock((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" }).end("{}");
+  }, async ({ port }) => {
+    await assert.rejects(readMockStream({ port }), /expected event stream/);
+  });
+});
+
+test("wire limit rejects output larger than 512 KiB", { timeout: 5000 }, async () => {
+  await withMock((_request, response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end(Buffer.alloc(512 * 1024 + 1));
+  }, async ({ port }) => {
+    await assert.rejects(readMockStream({ port }), /byte limit exceeded/);
   });
 });
