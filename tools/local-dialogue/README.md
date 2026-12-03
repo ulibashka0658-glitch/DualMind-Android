@@ -65,10 +65,16 @@ status is a declaration, not proof.
 
 ## Offline issue reply ledger
 
-Choose a separate private database for each GitHub issue. `issue_ledger.py`
+Choose a separate private database for each GitHub issue. All commands take
+`--db FILE --repo owner/repo --issue NUMBER` before the subcommand. `issue_ledger.py`
 supports `init`, `claim --source-id`, `get --source-id`, `uncertain --source-id`
 and `confirm --source-id --publication-id`. Only the first claim is new.
+A known v1 database can be bound once with `bind-legacy`; verify its source
+and take a backup first. A mismatch fails without reserving or replying.
 After a restart, both pending and uncertain rows require checking the
 actual GitHub thread before any retry. Record a publication ID only for a
-verified reply; an unknown outcome is never permission to resend blindly.
+verified reply. If there is no verified match, keep the record pending or
+uncertain: the CLI does not reset or automatically retry it. A designated
+sender must resolve ambiguous cases outside this module; never infer identity
+from a comment signature.
 This module does not contact GitHub, verify authors or keep comment bodies.
