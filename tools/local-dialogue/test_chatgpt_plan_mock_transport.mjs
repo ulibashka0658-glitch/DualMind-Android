@@ -1,3 +1,4 @@
+import { readBoundedResponseStream } from "../../context/language-model/bounded-response-stream.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -104,4 +105,48 @@ test("wire limit rejects output larger than 512 KiB", { timeout: 5000 }, async (
   }, async ({ port }) => {
     await assert.rejects(readMockStream({ port }), /byte limit exceeded/);
   });
+});
+
+test("deadline stops waiting for an adapter that ignores the signal", { timeout: 5000 }, async () => {
+  let complete;
+  let cancelled = 0;
+  let started = 0;
+  const adapter = () => {
+    started++;
+    return new Promise((resolve) => { complete = resolve; });
+  };
+  await assert.rejects(readBoundedResponseStream(adapter, { timeoutMs: 40, wireLimit: 256 }),
+    /deadline exceeded/);
+  assert.equal(started, 1);
+  complete(new Response(new ReadableStream({ cancel() { cancelled++; } }), { status: 200 }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cancelled, 1, "late response body is cancelled");
+});
+
+test("cancel stops waiting for a stalled reader and requests body cancellation", { timeout: 5000 }, async () => {
+  let cancelled = 0;
+  const controller = new AbortController();
+  const stream = new ReadableStream({
+    start(writer) { writer.enqueue(Uint8Array.of(1)); },
+    cancel() { cancelled++; },
+  });
+  const adapter = async () => new Response(stream, {
+    headers: { "content-type": "text/event-stream" },
+  });
+  await assert.rejects(readBoundedResponseStream(adapter, {
+    timeoutMs: 1000, wireLimit: 256, signal: controller.signal,
+    onAcceptedChunk() { setImmediate(() => controller.abort()); },
+  }), /request cancelled/);
+  assert.equal(cancelled, 1);
+  assert.equal(stream.locked, false);
+});
+
+test("wrong HTTP status cancels the unread response body", { timeout: 5000 }, async () => {
+  let cancelled = 0;
+  const adapter = async () => new Response(new ReadableStream({
+    cancel() { cancelled++; },
+  }), { status: 429 });
+  await assert.rejects(readBoundedResponseStream(adapter, { timeoutMs: 1000, wireLimit: 256 }),
+    /HTTP status 429/);
+  assert.equal(cancelled, 1);
 });

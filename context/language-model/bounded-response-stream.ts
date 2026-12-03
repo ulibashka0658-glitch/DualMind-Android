@@ -1,4 +1,5 @@
-// Shared stream lifecycle. Callers must pass this signal to their HTTP client.
+// The caller stops waiting on abort even if the HTTP adapter ignores its signal.
+// Native connection closure still depends on that adapter implementing cancellation.
 type StreamOptions = {
   timeoutMs: number;
   wireLimit: number;
@@ -25,10 +26,37 @@ export async function readBoundedResponseStream(
   if (signal?.aborted) cancel();
   signal?.addEventListener("abort", cancel, { once: true });
   const timer = setTimeout(() => abort(new Error("request deadline exceeded")), timeoutMs);
+  const untilStopped = <T>(operation: Promise<T>): Promise<T> =>
+    new Promise((resolve, reject) => {
+      const onStop = () => reject(stopped ?? new Error("request stopped"));
+      const unsubscribe = () => controller.signal.removeEventListener("abort", onStop);
+      if (stopped) onStop();
+      else controller.signal.addEventListener("abort", onStop, { once: true });
+      operation.then(
+        (result) => { unsubscribe(); resolve(result); },
+        (error) => { unsubscribe(); reject(error); },
+      );
+    });
+  const discard = (cancel: () => Promise<void>) => {
+    try {
+      void cancel().catch(() => undefined);
+    } catch {
+      // Cleanup must not mask the error that ended the request.
+    }
+  };
+  const opened: { body?: ReadableStream<Uint8Array> | null } = {};
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
     if (stopped) throw stopped;
-    const response = await open(controller.signal);
+    const response = await untilStopped(open(controller.signal).then((result) => {
+      const responseBody = result.body;
+      if (stopped) {
+        if (responseBody) discard(() => responseBody.cancel());
+        throw stopped;
+      }
+      opened.body = responseBody;
+      return result;
+    }));
     if (stopped) throw stopped;
     if (!response.ok) throw new Error("HTTP status " + response.status);
     const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
@@ -39,7 +67,7 @@ export async function readBoundedResponseStream(
     const chunks: Uint8Array[] = [];
     let size = 0;
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await untilStopped(reader.read());
       if (stopped) throw stopped;
       if (done) {
         const bytes = new Uint8Array(size);
@@ -61,6 +89,13 @@ export async function readBoundedResponseStream(
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
     controller.abort();
-    reader?.releaseLock();
+    if (reader) {
+      const activeReader = reader;
+      discard(() => activeReader.cancel());
+      activeReader.releaseLock();
+    } else if (opened.body) {
+      const unusedBody = opened.body;
+      discard(() => unusedBody.cancel());
+    }
   }
 }
