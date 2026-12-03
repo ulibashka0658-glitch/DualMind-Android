@@ -26,5 +26,12 @@ new; existing logs are never overwritten. The caller supplies the path for
 labelling the results, so use the same model loaded by the server.
 The client allows 1–4 turns and requests at most 96 tokens each. It passes
 the previous reply as serialized data, caps the request timeout at 60 seconds,
-and returns a nonzero exit status if a turn fails. Stop only the server that
-you started. Do not expose it on a network interface.
+and returns a nonzero exit status if a turn fails. HTTP mode runs from the
+POSIX main thread (Termux/Linux) and enforces a wall-clock deadline, including
+slow response bodies.
+
+The JSONL journal links turns with `run_id`, `message_id` and `reply_to`.
+Each record also includes the role, model label, instruction version and
+status. Failures contain an error type (and HTTP status when available),
+not the upstream error body. Stop only the server that you started. Do not
+expose it on a network interface.

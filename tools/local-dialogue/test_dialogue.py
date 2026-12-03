@@ -2,12 +2,13 @@ import json
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
 from unittest.mock import patch
 from pathlib import Path
-from dialogue import run, extract_response
+from dialogue import run, extract_response, http_response
 
 class DialogueTests(unittest.TestCase):
     def test_exchange(self):
@@ -82,6 +83,11 @@ class HttpDialogueTests(unittest.TestCase):
                     journal = Path(d) / "dialogue.jsonl"
                     result = run("model.gguf", journal, "topic", port=server.server_port)
                     self.assertEqual([x["text"] for x in result], list(answers))
+                    self.assertEqual([x["status"] for x in result], ["ok", "ok"])
+                    self.assertEqual(result[0]["run_id"], result[1]["run_id"])
+                    self.assertIsNone(result[0]["reply_to"])
+                    self.assertEqual(result[1]["reply_to"], result[0]["message_id"])
+                    self.assertNotEqual(result[0]["message_id"], result[1]["message_id"])
                     self.assertEqual([json.loads(x) for x in journal.read_text().splitlines()], result)
             finally:
                 server.shutdown()
@@ -108,7 +114,10 @@ class HttpDialogueTests(unittest.TestCase):
             request.assert_called_once()
             self.assertGreater(request.call_args.args[2], 0)
             self.assertLessEqual(request.call_args.args[2], 60)
-            self.assertEqual(result, [{"role": "local-proposer", "error": "TimeoutError"}])
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0]["role"], "local-proposer")
+            self.assertEqual(result[0]["status"], "error")
+            self.assertEqual(result[0]["error"], "TimeoutError")
             self.assertEqual(json.loads(journal.read_text()), result[0])
 
     def test_http_does_not_follow_redirects(self):
@@ -116,6 +125,78 @@ class HttpDialogueTests(unittest.TestCase):
         self.assertIsNone(NoRedirect().redirect_request(
             None, None, 302, "", {}, "http://example.invalid/"
         ))
+
+    def test_http_status_and_bad_bodies_stop_cycle(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.server.calls += 1
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(self.server.code)
+                self.send_header("Content-Length", str(len(self.server.body)))
+                self.end_headers()
+                self.wfile.write(self.server.body)
+
+            def log_message(self, *_):
+                pass
+
+        scenarios = [
+            (500, b"private server error", "HTTPError"),
+            (200, b"not-json", "JSONDecodeError"),
+            (200, b'{"choices":[{"message":{"content":" "}}]}', "ValueError"),
+            (200, b" " * 65537, "ValueError"),
+        ]
+        for code, body, expected in scenarios:
+            with self.subTest(code=code, expected=expected), \
+                    ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                server.calls, server.code, server.body = 0, code, body
+                thread = threading.Thread(target=server.serve_forever,
+                                          kwargs={"poll_interval": 0.05})
+                thread.start()
+                try:
+                    with tempfile.TemporaryDirectory() as d:
+                        path = Path(d) / "journal"
+                        result = run("model.gguf", path, "topic", turns=4,
+                                     port=server.server_port)
+                        self.assertEqual(server.calls, 1)
+                        self.assertEqual(len(result), 1)
+                        self.assertEqual(result[0]["status"], "error")
+                        self.assertEqual(result[0]["error"], expected)
+                        self.assertEqual(result[0].get("http_status"), code if code == 500 else None)
+                        self.assertEqual(json.loads(path.read_text()), result[0])
+                        self.assertNotIn("private server error", path.read_text())
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+    def test_slow_trickle_hits_wall_clock_deadline(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                try:
+                    for _ in range(100):
+                        self.wfile.write(b"x")
+                        time.sleep(0.03)
+                except OSError:
+                    pass
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever,
+                                      kwargs={"poll_interval": 0.05})
+            thread.start()
+            try:
+                began = time.monotonic()
+                with self.assertRaises(TimeoutError):
+                    http_response(server.server_port, "topic", 0.2)
+                self.assertLess(time.monotonic() - began, 1.0)
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_invalid_port(self):
         with self.assertRaises(ValueError):

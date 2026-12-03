@@ -2,10 +2,13 @@
 import argparse
 import json
 import re
+import signal
 import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -31,6 +34,28 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+@contextmanager
+def http_deadline(seconds):
+    """Apply a wall-clock limit, including reads from a slow streaming peer.
+
+    The CLI runs on the POSIX main thread and owns SIGALRM for this request.
+    Do not replace an alarm that another part of the process already owns.
+    """
+    if signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
+        raise RuntimeError("an HTTP deadline cannot replace an active alarm")
+
+    def expired(signum, frame):
+        raise TimeoutError("local model HTTP deadline exceeded")
+
+    previous_handler = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_handler)
+
+
 def http_response(port, prompt, timeout):
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/v1/chat/completions",
@@ -38,7 +63,7 @@ def http_response(port, prompt, timeout):
                          "max_tokens": 96, "stream": False}).encode(),
         headers={"Content-Type": "application/json"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with opener.open(request, timeout=timeout) as response:
+    with http_deadline(timeout), opener.open(request, timeout=timeout) as response:
         raw = response.read(65537)
         if len(raw) > 65536:
             raise ValueError("model response exceeds 64 KiB")
@@ -59,12 +84,21 @@ def run(model, journal, topic, turns=2, runner=subprocess.run, port=None):
         raise ValueError('port must be 1..65535')
     history = []
     deadline = time.monotonic() + 180
+    run_id = uuid.uuid4().hex
     with Path(journal).open('x', encoding='utf-8') as log:
         for i in range(turns):
             role = ('local-proposer', 'local-critic')[i % 2]
+            metadata = {
+                "run_id": run_id,
+                "message_id": f"{run_id}:{i + 1}",
+                "reply_to": history[-1]["message_id"] if history else None,
+                "role": role,
+                "model": Path(model).name,
+                "instruction_version": 1,
+            }
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                entry = {'role': role, 'error': 'DeadlineExceeded'}
+                entry = {**metadata, 'status': 'error', 'error': 'DeadlineExceeded'}
                 log.write(json.dumps(entry) + '\n')
                 log.flush()
                 history.append(entry)
@@ -84,12 +118,16 @@ def run(model, journal, topic, turns=2, runner=subprocess.run, port=None):
                 else:
                     result = runner(['llama-cli', '-m', str(model), '-c', '1024', '-n', '96', '-t', '2', '-st', '--no-display-prompt', '--simple-io', '--no-warmup', '--reasoning', 'off', '--log-disable', '-p', prompt], capture_output=True, text=True, timeout=min(60, remaining), check=True)
                     answer = extract_response(result.stdout, prompt)
-                entry = {'role': role, 'model': Path(model).name, 'text': answer, 'instruction_version': 1}
+                entry = {**metadata, 'status': 'ok', 'text': answer}
+            except urllib.error.HTTPError as exc:
+                entry = {**metadata, 'status': 'error', 'error': 'HTTPError',
+                         'http_status': exc.code}
+                exc.close()
             except urllib.error.URLError as exc:
                 error = 'TimeoutError' if isinstance(exc.reason, TimeoutError) else type(exc).__name__
-                entry = {'role': role, 'error': error}
+                entry = {**metadata, 'status': 'error', 'error': error}
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
-                entry = {'role': role, 'error': type(exc).__name__}
+                entry = {**metadata, 'status': 'error', 'error': type(exc).__name__}
             log.write(json.dumps(entry, ensure_ascii=False) + '\n')
             log.flush()
             history.append(entry)
