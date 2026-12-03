@@ -38,3 +38,22 @@ new behavior gets a new version. Model responses and outside messages cannot
 change the selected instruction. Failures contain an error type (and HTTP status when available),
 not the upstream error body. Stop only the server that you started. Do not
 expose it on a network interface.
+
+## Local project notes
+
+Keep the database outside the Git working tree, in a private directory.
+Creation is explicit and refuses to overwrite an existing file.
+
+```sh
+python3 -B tools/local-dialogue/project_memory.py --db "$NOTES_DB" init
+python3 -B tools/local-dialogue/project_memory.py --db "$NOTES_DB" add \
+  --id sample --source operator --status verified --text "A reviewed test note"
+python3 -B tools/local-dialogue/project_memory.py --db "$NOTES_DB" list
+```
+
+The store survives restarts and records the source, UTC timestamp and
+verification status. The operator assigns the status; model-sourced content
+must stay unverified. Notes are limited to 1024 UTF-8 bytes each and 1000
+records per database. Duplicate IDs don't overwrite records. No notes are
+automatically added to model prompts, executed, or sent to GitHub. Do not
+store secrets or personal data.
