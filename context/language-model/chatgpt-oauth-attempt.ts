@@ -1,13 +1,22 @@
-// In-memory initial registration only. No browser, network, tokens, or persistence.
+// In-memory OAuth attempts; caller supplies the registered client for reauthorization. No browser, network, tokens, or persistence.
 type Crypto = {
   random32: () => Uint8Array;
   sha256: (value: string) => Promise<Uint8Array>;
 };
-type BeginResult = { redirectUri: string; state: string; nonce: string; challenge: string };
+type Client = { kind: "register" } | { kind: "reauthorize"; clientId: string };
+type BeginResult = {
+  redirectUri: string; state: string; nonce: string; challenge: string;
+  authorizationClientId: string;
+};
+type ExchangeFields = { code: string; verifier: string; nonce: string; redirectUri: string };
 type CallbackResult =
-  | { kind: "code"; code: string; clientId: string; verifier: string; nonce: string; redirectUri: string }
+  | (ExchangeFields & { kind: "registration-candidate"; candidateClientId: string })
+  | (ExchangeFields & { kind: "code"; clientId: string })
   | { kind: "denied" };
-type Attempt = BeginResult & { verifier: string; expiresAt: number };
+type Attempt = BeginResult & { client: Client; verifier: string; expiresAt: number };
+
+const DYNAMIC_CLIENT = "dynamic_agent_client";
+const validIssuedId = (id: string) => /^[A-Za-z0-9_-]{1,160}$/.test(id) && id !== DYNAMIC_CLIENT;
 
 const MAX_AGE_MS = 180_000;
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -48,10 +57,17 @@ export function createChatGptOAuthAttempt(crypto: Crypto, now: () => number) {
     if (pending && now() >= pending.expiresAt) cancel();
   };
   return {
-    async begin(port: number): Promise<BeginResult> {
+    async begin(port: number, config: Client): Promise<BeginResult> {
       expire();
       if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid callback port");
       if (starting || pending) throw new Error("An OAuth attempt is already active");
+      // Snapshot the trusted configuration before awaiting crypto.
+      let client: Client;
+      if (config?.kind === "register") client = { kind: "register" };
+      else if (config?.kind === "reauthorize" && typeof config.clientId === "string" &&
+               validIssuedId(config.clientId)) client = { kind: "reauthorize", clientId: config.clientId };
+      else throw new Error("Invalid OAuth client configuration");
+      const authorizationClientId = client.kind === "register" ? DYNAMIC_CLIENT : client.clientId;
       starting = true;
       const started = ++generation;
       const expiresAt = now() + MAX_AGE_MS;
@@ -62,8 +78,8 @@ export function createChatGptOAuthAttempt(crypto: Crypto, now: () => number) {
         const verifier = encode256(crypto.random32());
         const challenge = encode256(await crypto.sha256(verifier));
         if (generation !== started || now() >= expiresAt) throw new Error("OAuth attempt no longer active");
-        pending = { state, nonce, redirectUri, verifier, challenge, expiresAt };
-        return { state, nonce, redirectUri, challenge };
+        pending = { state, nonce, redirectUri, verifier, challenge, authorizationClientId, client, expiresAt };
+        return { state, nonce, redirectUri, challenge, authorizationClientId };
       } finally {
         if (generation === started) starting = false;
       }
@@ -90,12 +106,19 @@ export function createChatGptOAuthAttempt(crypto: Crypto, now: () => number) {
         cancel();
         return { kind: "denied" };
       }
-      if (error || !code || code.length > 2048 || !/^[A-Za-z0-9_-]{1,160}$/.test(clientId)) {
-        throw new Error("Invalid OAuth result");
+      if (error || !code || code.length > 2048) throw new Error("Invalid OAuth result");
+      const fields = { code, verifier: attempt.verifier, nonce: attempt.nonce, redirectUri: attempt.redirectUri };
+      if (attempt.client.kind === "reauthorize") {
+        if (url.searchParams.has("client_id") && clientId !== attempt.client.clientId) {
+          throw new Error("OAuth client does not match the active registration");
+        }
+        cancel();
+        return { kind: "code", clientId: attempt.client.clientId, ...fields };
       }
+      if (!validIssuedId(clientId)) throw new Error("Missing or invalid registered OAuth client");
       cancel();
-      return { kind: "code", code, clientId, verifier: attempt.verifier,
-        nonce: attempt.nonce, redirectUri: attempt.redirectUri };
+      // This value is provisional until the token exchange and ID-token validation.
+      return { kind: "registration-candidate", candidateClientId: clientId, ...fields };
     },
     cancel,
   };
