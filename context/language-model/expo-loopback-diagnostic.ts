@@ -1,16 +1,17 @@
+import { randomUUID } from "expo-crypto";
 import { fetch as expoFetch } from "expo/fetch";
 import { readBoundedResponseStream } from "./bounded-response-stream";
 
 type Phase = "before-headers" | "after-chunk";
 
-async function probe(phase: Phase) {
+async function probe(phase: Phase, session: string) {
   const controller = new AbortController();
   let firstChunk = false;
   try {
     await readBoundedResponseStream((signal) =>
       (expoFetch as typeof fetch)("http://127.0.0.1:18765/" + phase, {
         method: "POST",
-        headers: { Accept: "text/event-stream" },
+        headers: { Accept: "text/event-stream", "X-DualMind-Probe": session },
         redirect: "error",
         signal,
       }), {
@@ -33,6 +34,7 @@ async function probe(phase: Phase) {
 
 export async function runExpoLoopbackDiagnostic() {
   if (!__DEV__) throw new Error("Development-only diagnostic");
-  return { client: [await probe("before-headers"), await probe("after-chunk")],
+  const session = randomUUID();
+  return { session, client: [await probe("before-headers", session), await probe("after-chunk", session)],
     nativeClose: "check-loopback-server" };
 }

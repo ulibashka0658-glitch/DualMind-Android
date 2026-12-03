@@ -150,3 +150,18 @@ test("wrong HTTP status cancels the unread response body", { timeout: 5000 }, as
     /HTTP status 429/);
   assert.equal(cancelled, 1);
 });
+
+test("failed releaseLock does not mask the read failure", async () => {
+  const readFailure = new Error("original read failure");
+  const adapter = async () => ({
+    ok: true,
+    headers: new Headers({ "content-type": "text/event-stream" }),
+    body: { getReader: () => ({
+      read: async () => { throw readFailure; },
+      cancel: async () => {},
+      releaseLock() { throw new Error("cleanup failed"); },
+    }) },
+  });
+  await assert.rejects(readBoundedResponseStream(adapter, { timeoutMs: 1000, wireLimit: 256 }),
+    (error) => error === readFailure);
+});

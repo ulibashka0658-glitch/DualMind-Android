@@ -1,8 +1,12 @@
 """Ephemeral device-local fixture for the development Expo HTTP diagnostic."""
+import re
 import select
 import socket
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Timer
+
+SESSION_PATTERN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 class ProbeHandler(BaseHTTPRequestHandler):
@@ -14,11 +18,19 @@ class ProbeHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         phases = {"/before-headers": "before-headers", "/after-chunk": "after-chunk"}
         phase = phases.get(self.path)
+        sessions = self.headers.get_all("X-DualMind-Probe", [])
         self.close_connection = True
-        if not phase or self.headers.get("Authorization") or self.headers.get("Content-Length", "0") != "0":
-            self.send_error(400)
+        if (not phase or len(sessions) != 1 or not SESSION_PATTERN.fullmatch(sessions[0])
+                or self.headers.get("Authorization") or self.headers.get("Transfer-Encoding")
+                or self.headers.get("Content-Length", "0") != "0"):
+            if not self.server.timed_out:
+                try:
+                    self.send_error(400)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
             return
-        print(f"{phase}: request", flush=True)
+        label = f"{sessions[0]} {phase}"
+        print(f"{label}: request", flush=True)
         try:
             if phase == "after-chunk":
                 self.send_response(200)
@@ -28,31 +40,60 @@ class ProbeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b'data: "fixture"\n\n')
                 self.wfile.flush()
             readable, _, _ = select.select([self.connection], [], [], 6)
-            if readable and not self.connection.recv(1, socket.MSG_PEEK):
-                print(f"{phase}: peer-closed", flush=True)
+            if readable and not self.server.timed_out and not self.connection.recv(1, socket.MSG_PEEK):
+                print(f"{label}: peer-closed", flush=True)
             else:
-                print(f"{phase}: peer-close-not-observed", flush=True)
+                print(f"{label}: peer-close-not-observed", flush=True)
         except (BrokenPipeError, ConnectionResetError):
-            print(f"{phase}: peer-closed", flush=True)
+            outcome = "peer-close-not-observed" if self.server.timed_out else "peer-closed"
+            print(f"{label}: {outcome}", flush=True)
+
+
+class ProbeServer(HTTPServer):
+    def __init__(self, address, *, lifetime=120, request_timeout=8):
+        super().__init__(address, ProbeHandler)
+        self.deadline = time.monotonic() + lifetime
+        self.request_timeout = request_timeout
+        self.count = 0
+        self.timed_out = False
+
+    def process_request(self, request, client_address):
+        self.count += 1
+        self.timed_out = False
+        remaining = min(self.request_timeout, self.deadline - time.monotonic())
+        if remaining <= 0:
+            self.shutdown_request(request)
+            return
+
+        def expire():
+            self.timed_out = True
+            try:
+                request.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        timer = Timer(remaining, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            super().process_request(request, client_address)
+        finally:
+            timer.cancel()
+            timer.join()
+
+    def run(self):
+        while self.count < 2:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self.timeout = min(1, remaining)
+            self.handle_request()
 
 
 def main():
-    with HTTPServer(("127.0.0.1", 18765), ProbeHandler) as server:
-        server.timeout = 1
-        print("Ready for dev diagnostic; exits after two requests or 120 seconds.", flush=True)
-        deadline = time.monotonic() + 120
-        count = 0
-
-        original = server.finish_request
-
-        def finish(req, address):
-            nonlocal count
-            count += 1
-            original(req, address)
-
-        server.finish_request = finish
-        while count < 2 and time.monotonic() < deadline:
-            server.handle_request()
+    with ProbeServer(("127.0.0.1", 18765)) as server:
+        print("Ready for dev diagnostic; exits after two connections or 120 seconds.", flush=True)
+        server.run()
 
 
 if __name__ == "__main__":
