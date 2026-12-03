@@ -1,4 +1,5 @@
 import json
+import signal
 import subprocess
 import tempfile
 import threading
@@ -8,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
 from unittest.mock import patch
 from pathlib import Path
-from dialogue import run, extract_response, http_response
+from dialogue import run, extract_response, http_response, http_deadline
 
 class DialogueTests(unittest.TestCase):
     def test_exchange(self):
@@ -49,6 +50,28 @@ class DialogueTests(unittest.TestCase):
                 result = run('model', path, 'topic', runner=lambda *a, **k: self.fail('unexpected generation'))
             self.assertEqual(result[0]['error'], 'DeadlineExceeded')
             self.assertEqual(json.loads(path.read_text()), result[0])
+
+    def test_selected_instruction_version_is_used_and_logged(self):
+        calls = []
+
+        def fake(args, **kwargs):
+            calls.append(args[-1])
+            return subprocess.CompletedProcess(args, 0, stdout="new proposal", stderr="")
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "journal"
+            result = run("model", path, "topic", runner=fake, instruction_version=2)
+            self.assertIn("Propose one concrete action", calls[0])
+            self.assertIn("Name one specific flaw", calls[1])
+            self.assertIn("new proposal", calls[1])
+            self.assertEqual([x["instruction_version"] for x in result], [2, 2])
+
+    def test_unknown_instruction_version_does_not_create_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "journal"
+            with self.assertRaisesRegex(ValueError, "unknown local instruction version"):
+                run("model", path, "topic", instruction_version=99)
+            self.assertFalse(path.exists())
 
     def test_bounds(self):
         with self.assertRaises(ValueError):
@@ -197,6 +220,35 @@ class HttpDialogueTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_active_alarm_is_preserved_and_journal_records_error(self):
+        previous_handler = signal.getsignal(signal.SIGALRM)
+
+        def own_handler(*_):
+            pass
+
+        signal.signal(signal.SIGALRM, own_handler)
+        signal.setitimer(signal.ITIMER_REAL, 5)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                journal = Path(d) / "journal"
+                result = run("model", journal, "topic", port=8080)
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0]["error"], "DeadlineUnavailable")
+                self.assertEqual(json.loads(journal.read_text()), result[0])
+            self.assertIs(signal.getsignal(signal.SIGALRM), own_handler)
+            self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_handler)
+
+    def test_deadline_restores_handler_on_exception(self):
+        previous_handler = signal.getsignal(signal.SIGALRM)
+        with self.assertRaisesRegex(ValueError, "simulated failure"):
+            with http_deadline(5):
+                raise ValueError("simulated failure")
+        self.assertEqual(signal.getsignal(signal.SIGALRM), previous_handler)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
 
     def test_invalid_port(self):
         with self.assertRaises(ValueError):

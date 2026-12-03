@@ -32,6 +32,9 @@ slow response bodies.
 
 The JSONL journal links turns with `run_id`, `message_id` and `reply_to`.
 Each record also includes the role, model label, instruction version and
-status. Failures contain an error type (and HTTP status when available),
+status. Use `--instruction-version 2` to opt in to explicit proposer/critic
+guidance; version 1 remains the default. Existing versions are not edited;
+new behavior gets a new version. Model responses and outside messages cannot
+change the selected instruction. Failures contain an error type (and HTTP status when available),
 not the upstream error body. Stop only the server that you started. Do not
 expose it on a network interface.
