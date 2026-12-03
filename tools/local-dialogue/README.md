@@ -1,0 +1,30 @@
+# Local dialogue smoke test
+
+This is one local model taking two roles, not a connection to ChatGPT.
+Use an existing GGUF model and llama-server. Start a dedicated server in a
+separate terminal that you can stop after the test:
+
+```sh
+llama-server --host 127.0.0.1 --port 8080 -m "$MODEL" \
+  -t 2 -tb 2 -c 1024 -np 1 --reasoning off --no-warmup
+```
+
+From the repository root, confirm that health returns HTTP 200, then run:
+
+```sh
+curl -fsS --max-time 2 http://127.0.0.1:8080/health
+journal_dir=$(mktemp -d)
+timeout 180 python3 -B tools/local-dialogue/dialogue.py \
+  --model "$MODEL" --port 8080 --turns 2 \
+  --journal "$journal_dir/dialogue.jsonl" --topic "How should we test a backup?"
+cat "$journal_dir/dialogue.jsonl"
+python3 -B -m unittest discover -s tools/local-dialogue -v
+```
+
+Set `MODEL` to the GGUF path in both terminals. The journal path must be
+new; existing logs are never overwritten. The caller supplies the path for
+labelling the results, so use the same model loaded by the server.
+The client allows 1–4 turns and requests at most 96 tokens each. It passes
+the previous reply as serialized data, caps the request timeout at 60 seconds,
+and returns a nonzero exit status if a turn fails. Stop only the server that
+you started. Do not expose it on a network interface.
