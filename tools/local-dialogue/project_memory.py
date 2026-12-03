@@ -1,6 +1,7 @@
 """Opt-in local project notes. This module never executes or sends note text."""
 import argparse
 import json
+import os
 import re
 import sqlite3
 import stat
@@ -21,11 +22,21 @@ class ProjectMemoryError(ValueError):
     """Invalid note, inaccessible store, or incompatible database."""
 
 
-def _connect(path, mode):
+def database_path(path):
     path = Path(path).expanduser().absolute()
+    parent = path.parent.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
+            or parent.st_mode & 0o077):
+        raise ProjectMemoryError("store directory must be private and operator-owned")
+    return path
+
+
+def connect_private(path, mode):
+    path = database_path(path)
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
-        raise ProjectMemoryError("memory store must be a private regular file")
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077):
+        raise ProjectMemoryError("store must be a private regular file")
     db = sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=2)
     db.row_factory = sqlite3.Row
     return db
@@ -39,9 +50,9 @@ def _check_schema(db):
 
 
 def initialize(path):
-    path = Path(path).expanduser()
+    path = database_path(path)
     path.touch(mode=0o600, exist_ok=False)
-    with closing(_connect(path, "rw")) as db, db:
+    with closing(connect_private(path, "rw")) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""
             CREATE TABLE notes (
@@ -54,7 +65,7 @@ def initialize(path):
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
-def add_note(path, note_id, source, status, text):
+def _validate_note(note_id, source, status, text):
     if not isinstance(note_id, str) or re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", note_id) is None:
         raise ProjectMemoryError("invalid note ID")
     if source not in SOURCES or status not in STATUSES:
@@ -64,8 +75,11 @@ def add_note(path, note_id, source, status, text):
     if (not isinstance(text, str) or not text.strip()
             or len(text.encode("utf-8")) > MAX_TEXT_BYTES):
         raise ProjectMemoryError("note must be nonempty and at most 1024 UTF-8 bytes")
+
+def add_note(path, note_id, source, status, text):
+    _validate_note(note_id, source, status, text)
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    with closing(_connect(path, "rw")) as db, db:
+    with closing(connect_private(path, "rw")) as db, db:
         _check_schema(db)
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT COUNT(*) FROM notes").fetchone()[0] >= MAX_NOTES:
@@ -80,13 +94,23 @@ def add_note(path, note_id, source, status, text):
 def read_notes(path, limit=20):
     if type(limit) is not int or not 1 <= limit <= MAX_LIST:
         raise ProjectMemoryError("read limit must be 1..50")
-    with closing(_connect(path, "ro")) as db:
+    with closing(connect_private(path, "ro")) as db:
         _check_schema(db)
         rows = db.execute(
             "SELECT id, source, recorded_at, status, text FROM notes ORDER BY rowid DESC LIMIT ?",
             (limit,),
         ).fetchall()
-    return [dict(row, schema_version=SCHEMA_VERSION) for row in rows]
+    notes = []
+    for row in rows:
+        try:
+            _validate_note(row["id"], row["source"], row["status"], row["text"])
+            stamp = datetime.fromisoformat(row["recorded_at"])
+            if stamp.utcoffset() != timezone.utc.utcoffset(None):
+                raise ValueError("not UTC")
+        except (ValueError, TypeError) as exc:
+            raise ProjectMemoryError("invalid stored record") from exc
+        notes.append(dict(row, schema_version=SCHEMA_VERSION))
+    return notes
 
 
 def main():

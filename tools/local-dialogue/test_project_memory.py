@@ -67,6 +67,22 @@ class ProjectMemoryTests(unittest.TestCase):
             read_notes(broken)
         self.assertEqual(broken.read_bytes(), b"not a database")
 
+    def test_corrupt_rows_are_rejected_even_with_valid_schema_header(self):
+        add_note(self.path, "note", "local-model", "unverified", "model text")
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE notes SET status=?", ("verified",))
+        with self.assertRaisesRegex(ProjectMemoryError, "invalid stored record"):
+            read_notes(self.path)
+
+    def test_shared_directory_is_rejected_before_creation(self):
+        parent = self.path.with_name("shared")
+        parent.mkdir()
+        parent.chmod(0o755)
+        path = parent / "notes.db"
+        with self.assertRaisesRegex(ProjectMemoryError, "private"):
+            initialize(path)
+        self.assertFalse(path.exists())
+
     def test_shared_permissions_and_symlinks_are_rejected(self):
         other = self.path.with_name("alias.db")
         other.symlink_to(self.path)

@@ -57,3 +57,18 @@ must stay unverified. Notes are limited to 1024 UTF-8 bytes each and 1000
 records per database. Duplicate IDs don't overwrite records. No notes are
 automatically added to model prompts, executed, or sent to GitHub. Do not
 store secrets or personal data.
+
+The store needs an operator-owned directory with no group/other access (for
+example, a directory made by `mktemp -d`). This is not a security boundary
+against other processes running as the same user. The recorded verification
+status is a declaration, not proof.
+
+## Offline issue reply ledger
+
+Choose a separate private database for each GitHub issue. `issue_ledger.py`
+supports `init`, `claim --source-id`, `get --source-id`, `uncertain --source-id`
+and `confirm --source-id --publication-id`. Only the first claim is new.
+After a restart, both pending and uncertain rows require checking the
+actual GitHub thread before any retry. Record a publication ID only for a
+verified reply; an unknown outcome is never permission to resend blindly.
+This module does not contact GitHub, verify authors or keep comment bodies.
