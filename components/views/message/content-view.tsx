@@ -1,10 +1,11 @@
+import { applyStreamedChatResponse } from "@/utilities/streamed-chat-response";
 import { MaterialCommunityIconButton } from "@/components/buttons/icon-button";
 import { useChat, useLLM, useSystem } from "@/context";
 import getMetadata from "@/utilities/metadata";
 import splitReasoning from "@/utilities/reasoning";
 import Markdown from '@novastera-oss/react-native-markdown-display';
 import { randomUUID } from "expo-crypto";
-import { addNode, branchNode, getConversation, MessageNode, updateContent } from "message-nodes";
+import { addNode, branchNode, getConversation, MessageNode } from "message-nodes";
 import { useState } from "react";
 import { Alert, Image, StyleSheet, Text, TextInput, TouchableHighlight, View } from "react-native";
 import NeuralNetworkAnimation from "../neural-network-animation";
@@ -127,15 +128,16 @@ function MessageContentView({ message }: { message: MessageNode }) {
 
     setMappings(next);
 
+    const target = next[responseId];
     const chunks: string[] = [];
-    const updateMeta = (meta: any) => ({ ...meta, updateTime: new Date().toISOString() });
     try {
       LLM.prompt(
         getConversation(next, message.root),
         (chunk: string) => {
           chunks.push(chunk);
           const buffer = chunks.join("");
-          setMappings(updateContent(next, responseId, buffer, updateMeta));
+          const updateTime = new Date().toISOString();
+          setMappings(prev => applyStreamedChatResponse(prev, target, buffer, updateTime));
         }
       );
     } catch (error) {

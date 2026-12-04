@@ -1,3 +1,4 @@
+import { applyStreamedChatResponse } from "@/utilities/streamed-chat-response";
 import { MaterialIconButton } from "@/components/buttons/icon-button";
 import { useChat, useLLM, useSystem } from "@/context";
 import getMetadata from "@/utilities/metadata";
@@ -92,15 +93,13 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
 
     const conversation = getConversation(next, root || parent);
 
+    const target = next[responseId];
     let buffer = "";
     LLM.prompt(conversation, (chunk: string) => {
       buffer += chunk;
-      setMappings(prev =>
-        updateContent(prev, responseId, buffer, meta => ({
-          ...meta,
-          updateTime: new Date().toISOString(),
-        }))
-      );
+      const content = buffer;
+      const updateTime = new Date().toISOString();
+      setMappings(prev => applyStreamedChatResponse(prev, target, content, updateTime));
     });
   };
 

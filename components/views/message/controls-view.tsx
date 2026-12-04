@@ -1,10 +1,11 @@
+import { applyStreamedChatResponse } from "@/utilities/streamed-chat-response";
 import { MaterialCommunityIconButton } from "@/components/buttons/icon-button";
 import { useChat, useLLM, useSystem } from "@/context";
 import getMetadata from "@/utilities/metadata";
 import splitReasoning from "@/utilities/reasoning";
 import { randomUUID } from "expo-crypto";
 import * as Speech from "expo-speech";
-import { branchNode, getChildren, getConversation, lastChild, MessageNode, nextChild, updateContent } from "message-nodes";
+import { branchNode, getChildren, getConversation, lastChild, MessageNode, nextChild } from "message-nodes";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
@@ -43,12 +44,15 @@ function MessageControlsView({ message }: { message: MessageNode }) {
 
     setMappings(next);
 
+    const target = next[responseId];
     let buffer = "";
     LLM.prompt(
       getConversation(next, message.root!),
       (chunk: string) => {
         buffer += chunk;
-        setMappings(updateContent(next, responseId, buffer, (meta) => ({ ...meta, updateTime: new Date().toISOString() })));
+        const content = buffer;
+        const updateTime = new Date().toISOString();
+        setMappings(prev => applyStreamedChatResponse(prev, target, content, updateTime));
       }
     );
   };
