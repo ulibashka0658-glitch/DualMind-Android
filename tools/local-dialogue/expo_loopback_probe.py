@@ -29,7 +29,10 @@ class ProbeHandler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     pass
             return
-        label = f"{sessions[0]} {phase}"
+        self.respond_and_observe(sessions[0], phase, b'data: "fixture"\n\n')
+
+    def respond_and_observe(self, session, phase, chunk):
+        label = f"{session} {phase}"
         print(f"{label}: request", flush=True)
         try:
             if phase == "after-chunk":
@@ -37,7 +40,7 @@ class ProbeHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", "1024")
                 self.end_headers()
-                self.wfile.write(b'data: "fixture"\n\n')
+                self.wfile.write(chunk)
                 self.wfile.flush()
             readable, _, _ = select.select([self.connection], [], [], 6)
             closed = readable and not self.connection.recv(1, socket.MSG_PEEK)
@@ -51,8 +54,8 @@ class ProbeHandler(BaseHTTPRequestHandler):
 
 
 class ProbeServer(HTTPServer):
-    def __init__(self, address, *, lifetime=120, request_timeout=8):
-        super().__init__(address, ProbeHandler)
+    def __init__(self, address, *, lifetime=120, request_timeout=8, handler=ProbeHandler):
+        super().__init__(address, handler)
         self.deadline = time.monotonic() + lifetime
         self.request_timeout = request_timeout
         self.count = 0

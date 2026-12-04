@@ -43,3 +43,7 @@ Match that result's session to the fixture output: both phases must record
 that Android closed the connection. The fixture listens only on loopback and
 exits after two requests or 120 seconds. This checks the Expo HTTP adapter,
 not the full chat UI or a real account connection.
+
+### Dev/QA-only model request cancellation
+
+In Termux, run `python -B tools/local-dialogue/provider_loopback_probe.py` from the repository. In the separate QA app, open diagnostics and choose **Тест отмены запроса модели**. This sends only synthetic data to `127.0.0.1:18766`; it does not select a model, change an account, or persist a chat. Compare the displayed session ID to the fixture's `peer-closed` line for each of `before-headers` and `after-chunk`. The client result alone does not establish that the Android connection closed.

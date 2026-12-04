@@ -119,6 +119,22 @@ export default function DiagnosticsSettingsGroup() {
     }
   };
 
+  const runProviderCheck = async () => {
+    if (!expoCheckEnabled || sharing.current) return;
+    sharing.current = true;
+    setBusy(true);
+    try {
+      const { runProviderLoopbackDiagnostic } = await import("@/context/language-model/provider-loopback-diagnostic");
+      showCopyableResult(t("Проверка отмены запроса модели", "Model request cancellation diagnostic"),
+        await runProviderLoopbackDiagnostic());
+    } catch {
+      Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
+    } finally {
+      sharing.current = false;
+      setBusy(false);
+    }
+  };
+
   const runConsentCheck = async () => {
     if (sharing.current) return;
     sharing.current = true;
@@ -321,6 +337,11 @@ export default function DiagnosticsSettingsGroup() {
           {expoCheckEnabled && (
             <Pressable accessibilityRole="button" disabled={busy} onPress={runExpoCheck} style={styles.button}>
               <Text style={styles.buttonText}>{t("Тест отмены локального HTTP", "Test local HTTP cancellation")}</Text>
+            </Pressable>
+          )}
+          {expoCheckEnabled && (
+            <Pressable accessibilityRole="button" disabled={busy} onPress={runProviderCheck} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Тест отмены запроса модели", "Test model request cancellation")}</Text>
             </Pressable>
           )}
           <Pressable accessibilityRole="button" disabled={busy} onPress={runConsentCheck} style={styles.button}>
