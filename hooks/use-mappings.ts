@@ -11,6 +11,15 @@ export type ChatStorageStatus = "loading" | "ready" | "read-error" | "read-retry
 const applyUpdate = (prev: Mappings, update: Update): Mappings =>
   typeof update === "function" ? update(prev) : update;
 
+// All instances share the same history database. A new mount must not read
+// before an earlier instance's already queued writes have finished.
+let historyIO = Promise.resolve();
+function queueHistoryIO<T>(operation: () => Promise<T>): Promise<T> {
+  const result = historyIO.then(operation);
+  historyIO = result.then(() => undefined, () => undefined);
+  return result;
+}
+
 function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => void, () => void] {
   const [snapshot, setSnapshot] = useState<{ mappings: Mappings; dirty: boolean }>({ mappings: {}, dirty: false });
   const phase = useRef<Phase>("loading");
@@ -18,7 +27,6 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
   const mountedRef = useRef(false);
   const disposedRef = useRef(false);
   const pending = useRef<Update[]>([]);
-  const writes = useRef(Promise.resolve());
   const editedAfterReadFailure = useRef(false);
   const retryingRead = useRef(false);
 
@@ -57,7 +65,7 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
         return { mappings, dirty: canPersist && mappings !== stored };
       });
     };
-    void loadLocalMessages().then(
+    void queueHistoryIO(loadLocalMessages).then(
       stored => finish(stored, true),
       error => {
         if (!mounted) return;
@@ -81,7 +89,7 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
       enqueued = true;
       clearTimeout(timer);
       // A slow write must finish before the next snapshot can replace it.
-      writes.current = writes.current.then(async () => {
+      void queueHistoryIO(async () => {
         try {
           await saveLocalMessages(snapshot.mappings);
           if (mountedRef.current) setStorageStatus("ready");
@@ -116,7 +124,7 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
     retryingRead.current = true;
     setStorageStatus("read-retrying");
     try {
-      const stored = await loadLocalMessages();
+      const stored = await queueHistoryIO(loadLocalMessages);
       // The user may have started a chat while the retry was in flight.
       if (!mountedRef.current || editedAfterReadFailure.current) return;
       phase.current = "ready";

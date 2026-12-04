@@ -209,3 +209,38 @@ test("late callbacks from an unmounted history cannot update the reopened archiv
   expect(reopened.result.current[0]).toEqual(stored);
   expect(save).not.toHaveBeenCalled();
 });
+
+test("reopening waits for the old history's in-flight and queued writes before loading", async () => {
+  const firstWrite = deferred<void>();
+  let persisted: Parameters<typeof saveLocalMessages>[0] = stored;
+  load.mockImplementation(async () => persisted);
+  save.mockImplementationOnce(async snapshot => {
+    await firstWrite.promise;
+    persisted = snapshot;
+  }).mockImplementation(async snapshot => {
+    persisted = snapshot;
+  });
+
+  const previous = renderHook(useMappings);
+  await act(async () => {});
+  act(() => { previous.result.current[1](prev => ({ ...prev, ...data })); });
+  await advance(500);
+  expect(save).toHaveBeenCalledTimes(1);
+
+  const changed = { ...data.active, content: "latest" };
+  act(() => { previous.result.current[1](prev => ({ ...prev, active: changed })); });
+  await advance(500);
+  previous.unmount();
+
+  const reopened = renderHook(useMappings);
+  await act(async () => {});
+  expect(reopened.result.current[2]).toBe("loading");
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledTimes(1);
+
+  await act(async () => { firstWrite.resolve(undefined); });
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(reopened.result.current[0]).toEqual({ ...stored, active: changed });
+  expect(reopened.result.current[2]).toBe("ready");
+});
