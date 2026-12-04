@@ -7,17 +7,19 @@ import { AppState } from "react-native";
 type Mappings = Record<string, MessageNode<string>>;
 type Update = SetStateAction<Mappings>;
 type Phase = "loading" | "ready" | "failed";
-export type ChatStorageStatus = "loading" | "ready" | "read-error" | "write-error";
+export type ChatStorageStatus = "loading" | "ready" | "read-error" | "read-retrying" | "read-error-edited" | "write-error";
 const applyUpdate = (prev: Mappings, update: Update): Mappings =>
   typeof update === "function" ? update(prev) : update;
 
-function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => void] {
+function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => void, () => void] {
   const [snapshot, setSnapshot] = useState<{ mappings: Mappings; dirty: boolean }>({ mappings: {}, dirty: false });
   const phase = useRef<Phase>("loading");
   const [storageStatus, setStorageStatus] = useState<ChatStorageStatus>("loading");
   const mountedRef = useRef(false);
   const pending = useRef<Update[]>([]);
   const writes = useRef(Promise.resolve());
+  const editedAfterReadFailure = useRef(false);
+  const retryingRead = useRef(false);
 
   const setMappings = useCallback((update: Update) => {
     if (phase.current === "loading") {
@@ -25,6 +27,11 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
       return;
     }
     const canPersist = phase.current === "ready";
+    if (!canPersist) {
+      // Do not rebase edits made against an unread history.
+      editedAfterReadFailure.current = true;
+      setStorageStatus("read-error-edited");
+    }
     setSnapshot(prev => {
       const mappings = applyUpdate(prev.mappings, update);
       return mappings === prev.mappings ? prev : { mappings, dirty: canPersist };
@@ -39,7 +46,8 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
       const savedUpdates = pending.current;
       pending.current = [];
       phase.current = canPersist ? "ready" : "failed";
-      setStorageStatus(canPersist ? "ready" : "read-error");
+      editedAfterReadFailure.current = !canPersist && savedUpdates.length > 0;
+      setStorageStatus(canPersist ? "ready" : editedAfterReadFailure.current ? "read-error-edited" : "read-error");
       // Apply early interaction to the loaded archive, not to an empty placeholder.
       setSnapshot(() => {
         const mappings = savedUpdates.reduce<Mappings>(applyUpdate, stored);
@@ -50,7 +58,7 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
       stored => finish(stored, true),
       error => {
         if (!mounted) return;
-        console.error("Error loading mappings; changes will not be saved in this session:", error);
+        console.error("Error loading mappings; writes are disabled until history is loaded:", error);
         // Keep the UI usable, but never overwrite an unread database.
         finish({}, false);
       },
@@ -95,7 +103,28 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
     setSnapshot(prev => ({ ...prev, dirty: true }));
   }, [storageStatus]);
 
-  return [snapshot.mappings, setMappings, storageStatus, retrySave];
+  const retryLoad = useCallback(async () => {
+    if (!mountedRef.current || phase.current !== "failed" ||
+        editedAfterReadFailure.current || retryingRead.current) return;
+    retryingRead.current = true;
+    setStorageStatus("read-retrying");
+    try {
+      const stored = await loadLocalMessages();
+      // The user may have started a chat while the retry was in flight.
+      if (!mountedRef.current || editedAfterReadFailure.current) return;
+      phase.current = "ready";
+      setSnapshot({ mappings: stored, dirty: false });
+      setStorageStatus("ready");
+    } catch (error) {
+      if (!mountedRef.current) return;
+      if (!editedAfterReadFailure.current) setStorageStatus("read-error");
+      console.error("Error retrying chat history read:", error);
+    } finally {
+      retryingRead.current = false;
+    }
+  }, []);
+
+  return [snapshot.mappings, setMappings, storageStatus, retrySave, retryLoad];
 }
 
 export default useMappings;

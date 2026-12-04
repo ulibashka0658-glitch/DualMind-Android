@@ -13,6 +13,7 @@ interface ChatContextProps {
   setMappings: Dispatch<SetStateAction<Record<string, MessageNode<string>>>>;
   storageStatus: ChatStorageStatus;
   retrySave: () => void;
+  retryLoad: () => void;
   deleteMessage: (id: string) => void;
 }
 
@@ -21,7 +22,7 @@ const ChatContext = createContext<ChatContextProps | undefined>(undefined);
 export function ChatContextProvider({ children }: { children: ReactNode }) {
   const [root, setRoot] = useStoredString("root-message-id");
   const [editing, setEditing] = useState<string | undefined>(undefined);
-  const [mappings, setMappings, storageStatus, retrySave] = useMappings();
+  const [mappings, setMappings, storageStatus, retrySave, retryLoad] = useMappings();
 
   const deleteMessage = (id: string) => {
     setMappings((prev) => deleteNode(prev, id));
@@ -36,6 +37,7 @@ export function ChatContextProvider({ children }: { children: ReactNode }) {
     setMappings,
     storageStatus,
     retrySave,
+    retryLoad,
     deleteMessage,
   };
 

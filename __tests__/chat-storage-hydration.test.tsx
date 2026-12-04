@@ -54,7 +54,7 @@ test("failed hydration does not overwrite the database even after an edit", asyn
     await act(async () => {});
     act(() => { result.current[1](data); });
     expect(result.current[0]).toEqual(data);
-    expect(result.current[2]).toBe("read-error");
+    expect(result.current[2]).toBe("read-error-edited");
     act(() => { result.current[3](); });
     await advance(1000);
     expect(save).not.toHaveBeenCalled();
@@ -151,5 +151,43 @@ test("retry saves the same latest snapshot without editing and retains the error
 
     expect(result.current[2]).toBe("ready");
     expect(save.mock.calls).toEqual(Array(3).fill([{ ...stored, ...data }]));
+  } finally { error.mockRestore(); }
+});
+
+test("a clean session can retry loading without saving over the archive", async () => {
+  const error = jest.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    load.mockRejectedValueOnce(new Error("storage busy"));
+    load.mockResolvedValueOnce(stored);
+    const { result } = renderHook(useMappings);
+    await act(async () => {});
+    expect(result.current[2]).toBe("read-error");
+    await act(async () => { result.current[4](); result.current[4](); });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(result.current[0]).toEqual(stored);
+    expect(result.current[2]).toBe("ready");
+    await advance(500);
+    expect(save).not.toHaveBeenCalled();
+  } finally { error.mockRestore(); }
+});
+
+test("edits during a read retry stay in memory and are not written over the archive", async () => {
+  const error = jest.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const retry = deferred<typeof stored>();
+    load.mockRejectedValueOnce(new Error("storage busy"));
+    load.mockReturnValueOnce(retry.promise);
+    const { result } = renderHook(useMappings);
+    await act(async () => {});
+    act(() => { result.current[4](); });
+    expect(result.current[2]).toBe("read-retrying");
+    act(() => { result.current[1](data); });
+    await act(async () => { retry.resolve(stored); });
+    expect(result.current[0]).toEqual(data);
+    expect(result.current[2]).toBe("read-error-edited");
+    await act(async () => { result.current[4](); });
+    expect(load).toHaveBeenCalledTimes(2);
+    await advance(500);
+    expect(save).not.toHaveBeenCalled();
   } finally { error.mockRestore(); }
 });
