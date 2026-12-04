@@ -1,3 +1,5 @@
+import { AppState } from "react-native";
+import type { AppStateStatus } from "react-native";
 import { act, renderHook } from "@testing-library/react-native";
 import { loadLocalMessages, saveLocalMessages } from "@/utilities/local-db";
 import useMappings from "@/hooks/use-mappings";
@@ -93,4 +95,34 @@ test("surfaces a write failure until a later snapshot saves successfully", async
     await advance(500);
     expect(result.current[2]).toBe("ready");
   } finally { error.mockRestore(); }
+});
+
+test("backgrounding flushes the latest chat snapshot once, without waiting for the debounce", async () => {
+  let onState: ((state: AppStateStatus) => void) | undefined;
+  const listen = jest.spyOn(AppState, "addEventListener").mockImplementation((_event, listener) => {
+    onState = listener;
+    return { remove: jest.fn() };
+  });
+  const originalState = AppState.currentState;
+  AppState.currentState = "active";
+  try {
+    load.mockResolvedValue(stored);
+    const { result, unmount } = renderHook(useMappings);
+    await act(async () => {});
+    act(() => { result.current[1](prev => ({ ...prev, ...data })); });
+    await advance(20);
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => {
+      onState?.("inactive");
+      onState?.("background");
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith({ ...stored, ...data });
+    await advance(500);
+    expect(save).toHaveBeenCalledTimes(1);
+    unmount();
+  } finally {
+    AppState.currentState = originalState;
+    listen.mockRestore();
+  }
 });

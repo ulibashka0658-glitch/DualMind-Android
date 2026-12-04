@@ -1,7 +1,8 @@
 import { loadLocalMessages, saveLocalMessages } from "@/utilities/local-db";
 import type { MessageNode } from "message-nodes";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
+import { AppState } from "react-native";
 
 type Mappings = Record<string, MessageNode<string>>;
 type Update = SetStateAction<Mappings>;
@@ -57,9 +58,13 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus] {
     return () => { mounted = false; mountedRef.current = false; };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!snapshot.dirty) return;
-    const timer = setTimeout(() => {
+    let enqueued = false;
+    const enqueue = () => {
+      if (enqueued) return;
+      enqueued = true;
+      clearTimeout(timer);
       // A slow write must finish before the next snapshot can replace it.
       writes.current = writes.current.then(async () => {
         try {
@@ -70,8 +75,18 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus] {
           console.error("Error saving mappings:", error);
         }
       });
-    }, 500);
-    return () => clearTimeout(timer);
+    };
+    const timer = setTimeout(enqueue, 500);
+    const subscription = AppState.addEventListener("change", state => {
+      if (state === "inactive" || state === "background") enqueue();
+    });
+    if (AppState.currentState === "inactive" || AppState.currentState === "background") {
+      enqueue();
+    }
+    return () => {
+      subscription.remove();
+      clearTimeout(timer);
+    };
   }, [snapshot]);
 
   return [snapshot.mappings, setMappings, storageStatus];
