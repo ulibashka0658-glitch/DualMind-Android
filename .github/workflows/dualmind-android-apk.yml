@@ -4,12 +4,20 @@ on:
   push:
     branches: [maid-base]
   workflow_dispatch:
+    inputs:
+      android_qa:
+        description: Build the separate Android QA app instead of the normal APK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   apk:
+    if: github.ref == 'refs/heads/maid-base'
+    env:
+      DUALMIND_ANDROID_QA: ${{ ((github.event_name == 'workflow_dispatch' && inputs.android_qa) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[android-qa]'))) && '1' || '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -34,20 +42,26 @@ jobs:
       - name: Build standalone test APK
         working-directory: android
         run: bash gradlew :app:assembleRelease --no-daemon --stacktrace
-      - name: Verify APK signatures
+      - name: Verify APK signatures and package
         shell: bash
         run: |
           set -euo pipefail
           signer="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
           test -n "$signer"
+          aapt="$(dirname "$signer")/aapt"
+          test -x "$aapt"
+          expected="com.danemadsen.maid"
+          if [[ "$DUALMIND_ANDROID_QA" == 1 ]]; then expected="$expected.qa"; fi
           shopt -s nullglob
           apks=(android/app/build/outputs/apk/release/*.apk)
           test "${#apks[@]}" -gt 0
           for apk in "${apks[@]}"; do
             "$signer" verify --verbose "$apk"
+            badging="$("$aapt" dump badging "$apk")"
+            grep -Fq "package: name='$expected' " <<< "$badging"
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: maid-base-test-apks
+          name: ${{ env.DUALMIND_ANDROID_QA == '1' && 'maid-base-android-qa' || 'maid-base-test-apks' }}
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error

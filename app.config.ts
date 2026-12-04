@@ -1,13 +1,16 @@
 // app.config.ts
 import type { ExpoConfig } from "expo/config";
 
+// Explicit standalone QA builds must never replace the production Android package.
+const androidQA = process.env.DUALMIND_ANDROID_QA === "1";
+
 export default ({ config }: { config: ExpoConfig }): ExpoConfig => ({
   ...config,
-  name: "maid",
+  name: androidQA ? "DualMind QA" : "maid",
   slug: "maid",
   orientation: "portrait",
   icon: "./assets/images/icon.png",
-  scheme: "maid",
+  scheme: androidQA ? "dualmind-qa" : "maid",
   userInterfaceStyle: "automatic",
 
   ios: {
@@ -20,7 +23,7 @@ export default ({ config }: { config: ExpoConfig }): ExpoConfig => ({
       foregroundImage: "./assets/images/adaptive-icon.png",
       backgroundColor: "#000000",
     },
-    package: "com.danemadsen.maid",
+    package: androidQA ? "com.danemadsen.maid.qa" : "com.danemadsen.maid",
     permissions: [
       "android.permission.RECORD_AUDIO",
       "android.permission.MODIFY_AUDIO_SETTINGS",

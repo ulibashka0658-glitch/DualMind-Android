@@ -1,5 +1,6 @@
 import { useUiLanguage, translateUi } from "@/context/ui-language";
 import { useLLM, useSystem } from "@/context";
+import { isExpoLoopbackDiagnosticEnabled } from "@/context/language-model/expo-loopback-availability";
 import * as Application from "expo-application";
 import * as Device from "expo-device";
 import * as Network from "expo-network";
@@ -101,8 +102,9 @@ export default function DiagnosticsSettingsGroup() {
     }
   };
 
+  const expoCheckEnabled = isExpoLoopbackDiagnosticEnabled(__DEV__, Application.applicationId);
   const runExpoCheck = async () => {
-    if (!__DEV__ || sharing.current) return;
+    if (!expoCheckEnabled || sharing.current) return;
     sharing.current = true;
     setBusy(true);
     try {
@@ -316,7 +318,7 @@ export default function DiagnosticsSettingsGroup() {
           <Pressable accessibilityRole="button" disabled={busy} onPress={runLocalCheck} style={styles.button}>
             <Text style={styles.buttonText}>{t("Проверить локальные команды", "Check local commands")}</Text>
           </Pressable>
-          {__DEV__ && (
+          {expoCheckEnabled && (
             <Pressable accessibilityRole="button" disabled={busy} onPress={runExpoCheck} style={styles.button}>
               <Text style={styles.buttonText}>{t("Тест отмены локального HTTP", "Test local HTTP cancellation")}</Text>
             </Pressable>

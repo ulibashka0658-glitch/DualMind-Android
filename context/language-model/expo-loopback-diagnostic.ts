@@ -1,3 +1,5 @@
+import { applicationId } from "expo-application";
+import { isExpoLoopbackDiagnosticEnabled } from "./expo-loopback-availability";
 import { randomUUID } from "expo-crypto";
 import { fetch as expoFetch } from "expo/fetch";
 import { readBoundedResponseStream } from "./bounded-response-stream";
@@ -33,7 +35,9 @@ async function probe(phase: Phase, session: string) {
 }
 
 export async function runExpoLoopbackDiagnostic() {
-  if (!__DEV__) throw new Error("Development-only diagnostic");
+  if (!isExpoLoopbackDiagnosticEnabled(__DEV__, applicationId)) {
+    throw new Error("Diagnostic is available only in development and QA builds");
+  }
   const session = randomUUID();
   return { session, client: [await probe("before-headers", session), await probe("after-chunk", session)],
     nativeClose: "check-loopback-server" };

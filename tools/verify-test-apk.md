@@ -25,3 +25,21 @@
 These checks do not install the package, read app data, or validate the
 app's behavior. Do not remove existing app data to get around a signing
 or package mismatch.
+
+## Isolated Android QA build
+
+Run **DualMind Android APK** on `maid-base` with `android_qa` enabled, or use the
+`[android-qa]` marker on an intentional QA push. Download the
+`maid-base-android-qa` artifact. Check that the selected APK has package
+`com.danemadsen.maid.qa` and passes signature verification before installation.
+It has its own app storage and launch icon; do not install it as an update to
+`com.danemadsen.maid`. Use only test chats and test credentials in this copy.
+
+For the transport check, run
+`python -B tools/local-dialogue/expo_loopback_probe.py` in Termux on the same
+device, then tap **Test local HTTP cancellation** in the QA app's Diagnostics.
+Match that result's session to the fixture output: both phases must record
+`peer-closed`. A reported JS timeout or cancellation alone does not establish
+that Android closed the connection. The fixture listens only on loopback and
+exits after two requests or 120 seconds. This checks the Expo HTTP adapter,
+not the full chat UI or a real account connection.
