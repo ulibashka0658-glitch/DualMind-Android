@@ -25,7 +25,7 @@ jest.mock("@/utilities/metadata", () => ({ __esModule: true, default: () => ({})
 type Callback = (event?: { results: { transcript: string }[] }) => void;
 const callbacks = new Map<string, Callback>();
 const recognizer = ExpoSpeechRecognitionModule as unknown as {
-  start: jest.Mock; stop: jest.Mock; addListener: jest.Mock;
+  start: jest.Mock; stop: jest.Mock; abort: jest.Mock; addListener: jest.Mock;
 };
 
 beforeEach(() => {
@@ -84,4 +84,45 @@ test("stopping dictation preserves the draft without submitting", async () => {
   expect(screen.getByTestId("test-draft")).toHaveTextContent("Проверка");
   expect(screen.getByTestId("send-button")).toBeTruthy();
   expect(mockPrompt).not.toHaveBeenCalled();
+});
+
+test("restarting ignores old results while the next recognizer is still starting", async () => {
+  const screen = render(<Harness />);
+  fireEvent.press(screen.getByTestId("dictate-button"));
+  await waitFor(() => expect(recognizer.start).toHaveBeenCalledTimes(1));
+  emit("start");
+  emit("result", "Первый ответ");
+  const button = screen.getByTestId("send-dictated-button");
+  act(() => {
+    fireEvent.press(button);
+    fireEvent.press(button);
+  });
+  expect(mockPrompt).toHaveBeenCalledTimes(1);
+  emit("end");
+  fireEvent.press(screen.getByTestId("dictate-button"));
+  await waitFor(() => expect(recognizer.start).toHaveBeenCalledTimes(2));
+  emit("result", "Старая запись");
+  expect(screen.queryByText("Старая запись")).toBeNull();
+  emit("start");
+  emit("result", "Новая запись");
+  expect(screen.getByTestId("test-draft")).toHaveTextContent("Новая запись");
+  expect(mockPrompt).toHaveBeenCalledTimes(1);
+});
+
+test("a synchronous stop failure does not consume a manual send", async () => {
+  const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    recognizer.stop.mockImplementationOnce(() => { throw new Error("Bridge failed"); });
+    const screen = render(<Harness />);
+    fireEvent.press(screen.getByTestId("dictate-button"));
+    await waitFor(() => expect(recognizer.start).toHaveBeenCalledTimes(1));
+    emit("start");
+    emit("result", "Отправить один раз");
+    fireEvent.press(screen.getByTestId("send-dictated-button"));
+    expect(recognizer.abort).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("● Запись")).toBeNull();
+    expect(mockPrompt).toHaveBeenCalledTimes(1);
+  } finally {
+    warn.mockRestore();
+  }
 });

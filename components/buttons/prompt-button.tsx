@@ -24,6 +24,7 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
   const [dictating, setDictating] = useState(false);
   const [startingDictation, setStartingDictation] = useState(false);
   const transcriptRef = useRef("");
+  const activeRecording = useRef(false);
   const submission = useRef(createDictationSubmission()).current;
 
   const prompt = () => {
@@ -106,7 +107,6 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
   const dictate = async () => {
     setStartingDictation(true);
     transcriptRef.current = "";
-    submission.reset();
     try {
       let granted = false;
       const perms = await ExpoSpeechRecognitionModule.getPermissionsAsync();
@@ -151,19 +151,39 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
     }
   };
 
+  const stopDictation = () => {
+    try {
+      ExpoSpeechRecognitionModule.stop();
+    } catch (error) {
+      // A bridge error must not strand the recording UI or consume Send.
+      activeRecording.current = false;
+      setDictating(false);
+      setStartingDictation(false);
+      console.warn("Unable to stop speech recognition:", error);
+      try {
+        ExpoSpeechRecognitionModule.abort();
+      } catch {
+        // The native recognizer is no longer reachable.
+      }
+    }
+  };
+
   useEffect(() => {
     const startListener = ExpoSpeechRecognitionModule.addListener("start", () => {
+      submission.reset();
+      activeRecording.current = true;
       setDictating(true);
       setStartingDictation(false);
     });
 
     const endListener = ExpoSpeechRecognitionModule.addListener("end", () => {
+      activeRecording.current = false;
       setDictating(false);
       setStartingDictation(false);
     });
 
     const resultListener = ExpoSpeechRecognitionModule.addListener("result", (event) => {
-      if (!submission.acceptsResults()) return;
+      if (!activeRecording.current || !submission.acceptsResults()) return;
       const transcript = event.results?.[0]?.transcript ?? "";
       if (!transcript.trim()) return;
       // Interim results replace the current hypothesis rather than duplicating words.
@@ -182,6 +202,7 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
     // If the lib supports it, this is worth having:
     const errorListener = ExpoSpeechRecognitionModule.addListener?.("error" as any, (event: any) => {
       console.error("Speech recognition error:", event);
+      activeRecording.current = false;
       setDictating(false);
       setStartingDictation(false);
     });
@@ -199,14 +220,14 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Text accessibilityRole="text" style={{ color: colorScheme.primary, fontWeight: "bold" }}>● Запись</Text>
         <MaterialIconButton testID="stop-dictate-button" icon="stop-circle" size={28}
-          color={colorScheme.primary} onPress={() => ExpoSpeechRecognitionModule.stop()} />
+          color={colorScheme.primary} onPress={stopDictation} />
         {promptText.trim().length > 0 && (
           <MaterialIconButton testID="send-dictated-button" icon="send" size={28}
             color={colorScheme.primary} disabled={!LLM.ready}
             onPress={() => {
               // Android may still deliver a final result after stop().
               if (!submission.submit(LLM.ready)) return;
-              ExpoSpeechRecognitionModule.stop();
+              stopDictation();
               prompt();
             }} />
         )}
