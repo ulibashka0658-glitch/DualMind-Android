@@ -23,9 +23,11 @@ function ChatButton({ node, testID }: { node: MessageNode<string>, testID?: stri
   }, [rename, renameEvent]);
 
   const open = () => {
-    anchorRef.current?.measureInWindow((x, y, width, height) => {
-      setAnchor({ x, y, width, height });
-      setVisible(true);
+    // The menu still works when Android cannot measure a recycled list row.
+    setAnchor(null);
+    setVisible(true);
+    anchorRef.current?.measureInWindow?.((x, y, width, height) => {
+      if (width > 0 && height > 0) setAnchor({ x, y, width, height });
     });
   };
 
