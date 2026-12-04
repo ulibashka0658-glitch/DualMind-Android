@@ -100,10 +100,13 @@ test("surfaces a write failure until a later snapshot saves successfully", async
 
 test("backgrounding flushes the latest chat snapshot once, without waiting for the debounce", async () => {
   let onState: ((state: AppStateStatus) => void) | undefined;
-  const listen = jest.spyOn(AppState, "addEventListener").mockImplementation((_event, listener) => {
+  const originalListen = AppState.addEventListener;
+  // The RN preset already supplies a Jest mock. mockRestore() would reset
+  // its implementation, leaving later hooks without a subscription.
+  AppState.addEventListener = (_event, listener) => {
     onState = listener;
     return { remove: jest.fn() };
-  });
+  };
   const originalState = AppState.currentState;
   AppState.currentState = "active";
   try {
@@ -124,7 +127,7 @@ test("backgrounding flushes the latest chat snapshot once, without waiting for t
     unmount();
   } finally {
     AppState.currentState = originalState;
-    listen.mockRestore();
+    AppState.addEventListener = originalListen;
   }
 });
 
