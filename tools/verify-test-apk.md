@@ -47,3 +47,7 @@ not the full chat UI or a real account connection.
 ### Dev/QA-only model request cancellation
 
 In Termux, run `python -B tools/local-dialogue/provider_loopback_probe.py` from the repository. In the separate QA app, open diagnostics and choose **Тест отмены запроса модели**. This sends only synthetic data to `127.0.0.1:18766`; it does not select a model, change an account, or persist a chat. Compare the displayed session ID to the fixture's `peer-closed` line for each of `before-headers` and `after-chunk`. The client result alone does not establish that the Android connection closed.
+
+### QA-only browser return (no sign-in)
+
+Run `python -B tools/local-dialogue/browser_return_probe.py` in Termux. In the separate QA app, choose **Тест возврата из браузера** in diagnostics, then press **Вернуться в DualMind QA** on the local page. Require the QA app to display `verified-return` with the same session ID as the fixture's `fixture-page-served`. Repeat once by closing the browser instead, expecting `not-returned`. This checks the Android browser/custom-scheme handoff only, not ChatGPT sign-in, token exchange, or its loopback callback.

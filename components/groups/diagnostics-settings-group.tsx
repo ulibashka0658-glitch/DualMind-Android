@@ -135,6 +135,23 @@ export default function DiagnosticsSettingsGroup() {
     }
   };
 
+  const browserCheckEnabled = Application.applicationId === "com.danemadsen.maid.qa";
+  const runBrowserCheck = async () => {
+    if (!browserCheckEnabled || sharing.current) return;
+    sharing.current = true;
+    setBusy(true);
+    try {
+      const { runBrowserReturnDiagnostic } = await import("@/context/language-model/browser-return-diagnostic");
+      showCopyableResult(t("Проверка возврата из браузера", "Browser return diagnostic"),
+        await runBrowserReturnDiagnostic());
+    } catch {
+      Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
+    } finally {
+      sharing.current = false;
+      setBusy(false);
+    }
+  };
+
   const runConsentCheck = async () => {
     if (sharing.current) return;
     sharing.current = true;
@@ -342,6 +359,11 @@ export default function DiagnosticsSettingsGroup() {
           {expoCheckEnabled && (
             <Pressable accessibilityRole="button" disabled={busy} onPress={runProviderCheck} style={styles.button}>
               <Text style={styles.buttonText}>{t("Тест отмены запроса модели", "Test model request cancellation")}</Text>
+            </Pressable>
+          )}
+          {browserCheckEnabled && (
+            <Pressable accessibilityRole="button" disabled={busy} onPress={runBrowserCheck} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Тест возврата из браузера", "Test browser return")}</Text>
             </Pressable>
           )}
           <Pressable accessibilityRole="button" disabled={busy} onPress={runConsentCheck} style={styles.button}>
