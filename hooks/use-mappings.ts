@@ -11,7 +11,7 @@ export type ChatStorageStatus = "loading" | "ready" | "read-error" | "write-erro
 const applyUpdate = (prev: Mappings, update: Update): Mappings =>
   typeof update === "function" ? update(prev) : update;
 
-function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus] {
+function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => void] {
   const [snapshot, setSnapshot] = useState<{ mappings: Mappings; dirty: boolean }>({ mappings: {}, dirty: false });
   const phase = useRef<Phase>("loading");
   const [storageStatus, setStorageStatus] = useState<ChatStorageStatus>("loading");
@@ -89,7 +89,13 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus] {
     };
   }, [snapshot]);
 
-  return [snapshot.mappings, setMappings, storageStatus];
+  const retrySave = useCallback(() => {
+    // An unread archive must never be replaced with this session's local edits.
+    if (phase.current !== "ready" || storageStatus !== "write-error") return;
+    setSnapshot(prev => ({ ...prev, dirty: true }));
+  }, [storageStatus]);
+
+  return [snapshot.mappings, setMappings, storageStatus, retrySave];
 }
 
 export default useMappings;

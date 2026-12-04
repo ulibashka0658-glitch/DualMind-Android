@@ -55,6 +55,7 @@ test("failed hydration does not overwrite the database even after an edit", asyn
     act(() => { result.current[1](data); });
     expect(result.current[0]).toEqual(data);
     expect(result.current[2]).toBe("read-error");
+    act(() => { result.current[3](); });
     await advance(1000);
     expect(save).not.toHaveBeenCalled();
   } finally { error.mockRestore(); }
@@ -125,4 +126,27 @@ test("backgrounding flushes the latest chat snapshot once, without waiting for t
     AppState.currentState = originalState;
     listen.mockRestore();
   }
+});
+
+
+test("retry saves the same latest snapshot without editing and retains the error on a second failure", async () => {
+  const error = jest.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    load.mockResolvedValue(stored);
+    save.mockRejectedValueOnce(new Error("storage full")).mockRejectedValueOnce(new Error("still full"));
+    const { result } = renderHook(useMappings);
+    await act(async () => {});
+    act(() => { result.current[1](prev => ({ ...prev, ...data })); });
+    await advance(500);
+    expect(result.current[2]).toBe("write-error");
+
+    act(() => { result.current[3](); });
+    await advance(500);
+    expect(result.current[2]).toBe("write-error");
+    act(() => { result.current[3](); });
+    await advance(500);
+
+    expect(result.current[2]).toBe("ready");
+    expect(save.mock.calls).toEqual(Array(3).fill([{ ...stored, ...data }]));
+  } finally { error.mockRestore(); }
 });
