@@ -79,6 +79,8 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
   const activePrompt = useRef<Promise<void> | undefined>(undefined);
   const activePromptAbort = useRef<AbortController | undefined>(undefined);
   const stopRef = useRef<boolean>(false);
+  const promptOwner = useRef<{ root?: string; client: LanguageModelClient } | undefined>(undefined);
+  const stopping = useRef<Promise<void> | undefined>(undefined);
   // Settles once the previous client has been released.
   const releasedRef = useRef<Promise<void>>(Promise.resolve());
   // A failed native release leaves memory ownership uncertain. Fail closed until restart.
@@ -135,13 +137,17 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
       setSession(undefined);
       setConnecting(false);
       const pendingPrompt = activePrompt.current;
+      const pendingStop = stopping.current;
       stopRef.current = true;
       activePromptAbort.current?.abort();
       releasedRef.current = releasedRef.current
         .then(() => watchCleanup(async () => {
+          if (pendingStop) await pendingStop;
           if (pendingPrompt) {
-            try { await connected?.stop?.(); }
-            catch (error) { console.error("Error stopping before release:", error); }
+            if (!pendingStop) {
+              try { await connected?.stop?.(); }
+              catch (error) { console.error("Error stopping before release:", error); }
+            }
             await pendingPrompt;
           }
           await connected?.release?.();
@@ -179,7 +185,8 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
 
   const prompt = async (
     messages: Array<MessageNode>,
-    onUpdate: (message: string) => void
+    onUpdate: (message: string) => void,
+    chatRoot?: string,
   ) => {
     if (!client) {
       console.warn(`${type} not initialized`);
@@ -191,7 +198,7 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
       return;
     }
 
-    if (activePrompt.current || connecting) {
+    if (activePrompt.current || stopping.current || connecting) {
       console.warn("Prompt already in progress");
       return;
     }
@@ -199,6 +206,7 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
     stopRef.current = false;
     const abort = new AbortController();
     activePromptAbort.current = abort;
+    promptOwner.current = { root: chatRoot, client };
     setPrompting(true);
 
     let finishPrompt!: () => void;
@@ -209,8 +217,8 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
         messages,
         parameters: values.parameters,
         imagesSupported,
-        onUpdate,
-        shouldStop: () => stopRef.current,
+        onUpdate: chunk => { if (!abort.signal.aborted) onUpdate(chunk); },
+        shouldStop: () => abort.signal.aborted || stopRef.current,
         signal: abort.signal,
       });
     } catch (error) {
@@ -218,21 +226,32 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
     } finally {
       activePrompt.current = undefined;
       activePromptAbort.current = undefined;
+      promptOwner.current = undefined;
       finishPrompt();
-      setPrompting(false);
+      if (!stopping.current) setPrompting(false);
     }
   };
 
-  const stop = async () => {
+  const stop = (): Promise<void> => {
+    if (stopping.current) return stopping.current;
+    const owner = promptOwner.current;
+    if (!owner || activePromptAbort.current?.signal.aborted) return Promise.resolve();
+
     stopRef.current = true;
     activePromptAbort.current?.abort();
-
-    try {
-      await client?.stop?.();
-    } catch (error) {
-      console.error(`Error stopping ${type}:`, error);
-    }
+    const completion = Promise.resolve()
+      .then(() => owner.client.stop?.())
+      .catch(error => console.error(`Error stopping ${type}:`, error))
+      .finally(() => {
+        stopping.current = undefined;
+        if (!activePrompt.current) setPrompting(false);
+      });
+    stopping.current = completion;
+    return completion;
   };
+
+  const stopForChat = (root: string): Promise<void> =>
+    promptOwner.current?.root === root ? stop() : Promise.resolve();
 
   const value: LanguageModelContextProps = {
     type,
@@ -244,6 +263,7 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
     setParameters: settings.setParameters,
     prompt,
     stop,
+    stopForChat,
     ...(has("model") ? {
       models: current?.models ?? [],
       model,

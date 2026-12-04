@@ -2,7 +2,7 @@ import ChatButton from "@/components/buttons/chat-button";
 import { MaterialIconButton } from "@/components/buttons/icon-button";
 import ChatStorageNotice from "@/components/views/chat-storage-notice";
 import ConfirmView from "@/components/views/confirm-view";
-import { useChat, useSystem } from "@/context";
+import { useChat, useLLM, useSystem } from "@/context";
 import { retainArchivedMappings } from "@/utilities/archived-mappings";
 import { validateMappings } from "@/utilities/mappings";
 import { randomUUID } from "expo-crypto";
@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 function DrawerContent() {
   const { mappings, setMappings, setRoot } = useChat();
   const { colorScheme, systemPrompt } = useSystem();
+  const { stopForChat } = useLLM();
   const insets = useSafeAreaInsets();
   const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false);
   const [showArchive, setShowArchive] = useState(false);
@@ -52,6 +53,7 @@ function DrawerContent() {
   const clearChats = () => {
     setShowClearConfirm(false);
     setRoot(undefined);
+    for (const chat of activeRoots) void stopForChat(chat.id);
     setMappings(retainArchivedMappings);
   };
 

@@ -94,9 +94,11 @@ interface LanguageModelBaseProps {
   setParameters: React.Dispatch<React.SetStateAction<ModelParameters>>;
   prompt: (
     messages: Array<MessageNode>,
-    onUpdate: (message: string) => void
+    onUpdate: (message: string) => void,
+    chatRoot?: string,
   ) => Promise<void>;
-  stop: () => Promise<void>
+  stop: () => Promise<void>;
+  stopForChat: (root: string) => Promise<void>;
 }
 
 interface ModelMixin {

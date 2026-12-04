@@ -12,9 +12,12 @@ type ChatFixture = {
   setMappings: React.Dispatch<React.SetStateAction<Mappings>>;
 };
 let mockChat: ChatFixture;
+const mockStopForChat = jest.fn(async (_root: string) => {});
+beforeEach(() => { mockStopForChat.mockClear(); });
 
 jest.mock("@/context", () => ({
   useChat: () => mockChat,
+  useLLM: () => ({ stopForChat: mockStopForChat }),
   useSystem: () => ({ colorScheme: {}, systemPrompt: "" }),
 }));
 jest.mock("react-native-safe-area-context", () => ({
@@ -47,10 +50,12 @@ it("preserves archived messages when active chats are cleared and restores the o
   fireEvent.press(screen.getByText("В архив"));
   expect(screen.getByTestId("selected-root")).toHaveTextContent("none");
   expect(screen.queryByText("Test alpha")).toBeNull();
+  expect(mockStopForChat).not.toHaveBeenCalled();
 
   fireEvent.press(screen.getByTestId("clear-chats-button"));
   fireEvent.press(screen.getByTestId("clear-chats-confirm-button"));
   expect(screen.getByTestId("mapped-messages")).toHaveTextContent(/^a,a1$/);
+  expect(mockStopForChat.mock.calls).toEqual([["b"]]);
 
   fireEvent.press(screen.getByText("Открыть архив"));
   fireEvent(screen.getByText("Test alpha"), "longPress");
@@ -72,8 +77,10 @@ it("deletes only the selected chat after an explicit confirmation", () => {
     expect(buttons?.some(button => button.style === "cancel")).toBe(true);
     const confirm = buttons?.find(button => button.style === "destructive")?.onPress;
     expect(confirm).toBeDefined();
+    expect(mockStopForChat).not.toHaveBeenCalled();
     act(() => { confirm?.(); });
     expect(screen.getByTestId("mapped-messages")).toHaveTextContent(/^b,b1$/);
+    expect(mockStopForChat.mock.calls).toEqual([["a"]]);
     expect(screen.getByText("Test bravo")).toBeTruthy();
     expect(mockChat.mappings.b1.content).toBe("Bravo payload");
   } finally {

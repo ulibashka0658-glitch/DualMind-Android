@@ -1,5 +1,5 @@
 import Popover from "@/components/views/popover-view";
-import { useChat, useSystem } from "@/context";
+import { useChat, useLLM, useSystem } from "@/context";
 import * as FileSystem from "expo-file-system/legacy";
 import { deleteNode, getRootMapping, MessageNode, updateContent } from "message-nodes";
 import { useEffect, useRef, useState } from "react";
@@ -8,6 +8,7 @@ import { Alert, LayoutRectangle, StyleSheet, Text, TextInput, TouchableOpacity }
 function ChatButton({ node, testID }: { node: MessageNode<string>, testID?: string }) {
   const { root, setRoot, mappings, setMappings } = useChat();
   const { colorScheme } = useSystem();
+  const { stopForChat } = useLLM();
   const [visible, setVisible] = useState<boolean>(false);
   const [rename, setRename] = useState<boolean>(false);
   const [renameEvent, setRenameEvent] = useState<string>("");
@@ -68,6 +69,7 @@ function ChatButton({ node, testID }: { node: MessageNode<string>, testID?: stri
     Alert.alert("Удалить чат?", "Этот чат будет удалён без возможности восстановления.", [
       { text: "Отмена", style: "cancel" },
       { text: "Удалить", style: "destructive", onPress: () => {
+        void stopForChat(node.id);
         if (root === node.id) setRoot(undefined);
         setMappings(prev => deleteNode(prev, node.id));
       } },

@@ -101,7 +101,7 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
       const content = buffer;
       const updateTime = new Date().toISOString();
       setMappings(prev => applyStreamedChatResponse(prev, target, content, updateTime));
-    });
+    }, target.root);
   };
 
   const dictate = async () => {

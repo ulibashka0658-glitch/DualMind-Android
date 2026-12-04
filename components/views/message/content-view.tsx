@@ -139,7 +139,8 @@ function MessageContentView({ message }: { message: MessageNode }) {
           const buffer = chunks.join("");
           const updateTime = new Date().toISOString();
           setMappings(prev => applyStreamedChatResponse(prev, target, buffer, updateTime));
-        }
+        },
+        target.root,
       );
     } catch (error) {
       Alert.alert(

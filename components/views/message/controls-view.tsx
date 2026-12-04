@@ -54,7 +54,8 @@ function MessageControlsView({ message }: { message: MessageNode }) {
         const content = buffer;
         const updateTime = new Date().toISOString();
         setMappings(prev => applyStreamedChatResponse(prev, target, content, updateTime));
-      }
+      },
+      target.root,
     );
   };
 

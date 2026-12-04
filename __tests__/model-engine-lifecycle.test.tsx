@@ -120,3 +120,43 @@ test("slow native release warns without allowing another model to connect", asyn
     warning.mockRestore();
   }
 });
+
+test("discarding a chat stops only its generation and waits for stop before starting another", async () => {
+  let finishPrompt!: () => void;
+  let finishStop!: () => void;
+  const generating = new Promise<void>(resolve => { finishPrompt = resolve; });
+  const stopping = new Promise<void>(resolve => { finishStop = resolve; });
+  const client = {
+    prompt: jest.fn().mockReturnValueOnce(generating).mockResolvedValue(undefined),
+    stop: jest.fn(() => stopping),
+  };
+  mockConnect.mockResolvedValue(client);
+  const hook = renderHook(() => useLLM(), { wrapper: LanguageModelProvider });
+  await act(async () => {});
+  await tick();
+
+  const update = jest.fn();
+  let first!: Promise<void>;
+  await act(async () => { first = hook.result.current.prompt([], update, "chat-a"); });
+  const request = client.prompt.mock.calls[0][0];
+  await act(async () => { await hook.result.current.stopForChat("unrelated-chat"); });
+  expect(request.signal.aborted).toBe(false);
+  expect(client.stop).not.toHaveBeenCalled();
+
+  let ending!: Promise<void>;
+  await act(async () => { ending = hook.result.current.stopForChat("chat-a"); });
+  expect(request.signal.aborted).toBe(true);
+  expect(client.stop).toHaveBeenCalledTimes(1);
+  request.onUpdate("late");
+  expect(update).not.toHaveBeenCalled();
+
+  await act(async () => { finishPrompt(); await first; });
+  expect(hook.result.current.busy).toBe(true);
+  await act(async () => { await hook.result.current.prompt([], jest.fn(), "chat-b"); });
+  expect(client.prompt).toHaveBeenCalledTimes(1);
+
+  await act(async () => { finishStop(); await ending; });
+  await act(async () => { await hook.result.current.prompt([], jest.fn(), "chat-b"); });
+  expect(client.prompt).toHaveBeenCalledTimes(2);
+  expect(client.prompt.mock.calls[1][0].signal.aborted).toBe(false);
+});
