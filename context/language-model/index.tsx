@@ -77,6 +77,7 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
   const [connecting, setConnecting] = useState<boolean>(false);
   const [prompting, setPrompting] = useState<boolean>(false);
   const activePrompt = useRef<Promise<void> | undefined>(undefined);
+  const activePromptAbort = useRef<AbortController | undefined>(undefined);
   const stopRef = useRef<boolean>(false);
   // Settles once the previous client has been released.
   const releasedRef = useRef<Promise<void>>(Promise.resolve());
@@ -135,6 +136,7 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
       setConnecting(false);
       const pendingPrompt = activePrompt.current;
       stopRef.current = true;
+      activePromptAbort.current?.abort();
       releasedRef.current = releasedRef.current
         .then(() => watchCleanup(async () => {
           if (pendingPrompt) {
@@ -195,6 +197,8 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
     }
 
     stopRef.current = false;
+    const abort = new AbortController();
+    activePromptAbort.current = abort;
     setPrompting(true);
 
     let finishPrompt!: () => void;
@@ -207,11 +211,13 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
         imagesSupported,
         onUpdate,
         shouldStop: () => stopRef.current,
+        signal: abort.signal,
       });
     } catch (error) {
-      console.error(`Error prompting ${type}:`, error);
+      if (!abort.signal.aborted) console.error(`Error prompting ${type}:`, error);
     } finally {
       activePrompt.current = undefined;
+      activePromptAbort.current = undefined;
       finishPrompt();
       setPrompting(false);
     }
@@ -219,6 +225,7 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
 
   const stop = async () => {
     stopRef.current = true;
+    activePromptAbort.current?.abort();
 
     try {
       await client?.stop?.();

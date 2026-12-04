@@ -45,6 +45,7 @@ export interface PromptRequest {
   imagesSupported: boolean;
   onUpdate: (message: string) => void;
   shouldStop: () => boolean;
+  signal?: AbortSignal;
 }
 
 export interface ModelList {

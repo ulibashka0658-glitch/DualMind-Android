@@ -30,7 +30,7 @@ export function createOpenAIClient(openai: OpenAI): LanguageModelClient {
       const response = await openai.models.list();
       return { models: response.data.map((model) => model.id) };
     },
-    prompt: async ({ model, messages, parameters, imagesSupported, onUpdate, shouldStop }) => {
+    prompt: async ({ model, messages, parameters, imagesSupported, onUpdate, shouldStop, signal }) => {
       const stream = await openai.chat.completions.create({
         model,
         messages: toChatMessages(messages, imagesSupported),
@@ -38,6 +38,7 @@ export function createOpenAIClient(openai: OpenAI): LanguageModelClient {
         ...parameters,
       }, {
         maxRetries: 3,
+        signal,
       });
 
       for await (const event of stream) {

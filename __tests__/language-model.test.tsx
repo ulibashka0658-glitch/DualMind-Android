@@ -14,6 +14,7 @@ function Probe() {
 
   return (
     <>
+      <Text testID="busy">{String(LLM.busy)}</Text>
       <Text testID="type">{LLM.type}</Text>
       <Text testID="apiKey">{LLM.apiKey ?? "undefined"}</Text>
       <Text testID="model">{LLM.model ?? "undefined"}</Text>
@@ -35,6 +36,8 @@ function Probe() {
       <Button testID="select-mistral" title="Mistral" onPress={() => LLM.setType("Mistral")} />
       <Button testID="select-deepseek" title="DeepSeek" onPress={() => LLM.setType("DeepSeek")} />
       <Button testID="select-orcarouter" title="OrcaRouter" onPress={() => LLM.setType("OrcaRouter")} />
+      <Button testID="prompt" title="Prompt" onPress={() => { void LLM.prompt([], () => {}); }} />
+      <Button testID="stop" title="Stop" onPress={() => { void LLM.stop(); }} />
       <Button testID="set-api-key" title="Set key" onPress={() => LLM.setApiKey?.("sk-openai")} />
     </>
   );
@@ -136,5 +139,33 @@ describe("LanguageModelProvider", () => {
 
     await waitFor(() => expect(screen.getByTestId("models")).toHaveTextContent("deepseek-chat"));
     expect(requested()).toEqual(["https://api.openai.com/v1/models", "https://api.deepseek.com/models"]);
+  });
+
+  it("cancels the OpenAI transport while still waiting for the first response", async () => {
+    await AsyncStorage.multiSet([
+      ["language-model-type", "Open AI"],
+      ["open-ai-api-key", "sk-openai"],
+      ["open-ai-model", "test-model"],
+    ]);
+    let transportSignal: AbortSignal | undefined;
+    let requests = 0;
+    mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (!String(url).endsWith("/chat/completions")) return modelsResponse(["test-model"]);
+      requests++;
+      transportSignal = init?.signal ?? undefined;
+      return new Promise((_resolve, reject) => {
+        if (transportSignal?.aborted) reject(new Error("cancelled"));
+        else transportSignal?.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+      });
+    });
+
+    await renderProbe();
+    await waitFor(() => expect(screen.getByTestId("models")).toHaveTextContent("test-model"));
+    await press("prompt");
+    await waitFor(() => expect(transportSignal?.aborted).toBe(false));
+    await press("stop");
+    await waitFor(() => expect(screen.getByTestId("busy")).toHaveTextContent("false"));
+    expect(transportSignal?.aborted).toBe(true);
+    expect(requests).toBe(1);
   });
 });
