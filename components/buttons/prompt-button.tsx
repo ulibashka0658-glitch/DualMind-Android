@@ -1,6 +1,7 @@
 import { MaterialIconButton } from "@/components/buttons/icon-button";
 import { useChat, useLLM, useSystem } from "@/context";
 import getMetadata from "@/utilities/metadata";
+import { createDictationSubmission } from "@/utilities/dictation-submission";
 import { randomUUID } from "expo-crypto";
 import { ImagePickerAsset } from "expo-image-picker";
 import { ExpoSpeechRecognitionModule } from "expo-speech-recognition";
@@ -23,6 +24,7 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
   const [dictating, setDictating] = useState(false);
   const [startingDictation, setStartingDictation] = useState(false);
   const transcriptRef = useRef("");
+  const submission = useRef(createDictationSubmission()).current;
 
   const prompt = () => {
     if (!LLM.ready) return;
@@ -104,6 +106,7 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
   const dictate = async () => {
     setStartingDictation(true);
     transcriptRef.current = "";
+    submission.reset();
     try {
       let granted = false;
       const perms = await ExpoSpeechRecognitionModule.getPermissionsAsync();
@@ -160,10 +163,12 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
     });
 
     const resultListener = ExpoSpeechRecognitionModule.addListener("result", (event) => {
+      if (!submission.acceptsResults()) return;
       const transcript = event.results?.[0]?.transcript ?? "";
       if (!transcript.trim()) return;
       // Interim results replace the current hypothesis rather than duplicating words.
       setPromptText(prev => {
+        if (!submission.acceptsResults()) return prev;
         const previousHypothesis = transcriptRef.current;
         const base = previousHypothesis && prev.endsWith(previousHypothesis)
           ? prev.slice(0, -previousHypothesis.length) : prev;
@@ -187,7 +192,7 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
       resultListener.remove();
       errorListener?.remove?.();
     };
-  }, [setPromptText]);
+  }, [setPromptText, submission]);
 
   if (dictating) {
     return (
@@ -198,7 +203,12 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
         {promptText.trim().length > 0 && (
           <MaterialIconButton testID="send-dictated-button" icon="send" size={28}
             color={colorScheme.primary} disabled={!LLM.ready}
-            onPress={() => { ExpoSpeechRecognitionModule.stop(); prompt(); }} />
+            onPress={() => {
+              // Android may still deliver a final result after stop().
+              if (!submission.submit(LLM.ready)) return;
+              ExpoSpeechRecognitionModule.stop();
+              prompt();
+            }} />
         )}
       </View>
     );
