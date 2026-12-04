@@ -1,12 +1,12 @@
 import * as SQLite from 'expo-sqlite';
-import { MessageNode } from 'message-nodes';
+import type { MessageNode } from 'message-nodes';
 
-let db: SQLite.SQLiteDatabase | null = null;
+let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
-async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  if (!db) {
-    db = await SQLite.openDatabaseAsync('messages.db');
-    await db.execAsync(`
+async function initializeDb(): Promise<SQLite.SQLiteDatabase> {
+  const database = await SQLite.openDatabaseAsync('messages.db');
+  try {
+    await database.execAsync(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY,
@@ -24,8 +24,26 @@ async function getDb(): Promise<SQLite.SQLiteDatabase> {
         PRIMARY KEY (message_id, idx)
       );
     `);
+    return database;
+  } catch (error) {
+    // Don't retain a handle whose schema was not initialized.
+    try {
+      await database.closeAsync();
+    } catch {
+      // Report the original initialization failure.
+    }
+    throw error;
   }
-  return db;
+}
+
+function getDb(): Promise<SQLite.SQLiteDatabase> {
+  if (!dbPromise) {
+    dbPromise = initializeDb().catch(error => {
+      dbPromise = null;
+      throw error;
+    });
+  }
+  return dbPromise;
 }
 
 export async function saveLocalMessages(mappings: Record<string, MessageNode<string, Record<string, any>>>): Promise<void> {
