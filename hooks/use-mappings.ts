@@ -6,12 +6,15 @@ import type { Dispatch, SetStateAction } from "react";
 type Mappings = Record<string, MessageNode<string>>;
 type Update = SetStateAction<Mappings>;
 type Phase = "loading" | "ready" | "failed";
+export type ChatStorageStatus = "loading" | "ready" | "read-error" | "write-error";
 const applyUpdate = (prev: Mappings, update: Update): Mappings =>
   typeof update === "function" ? update(prev) : update;
 
-function useMappings(): [Mappings, Dispatch<Update>] {
+function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus] {
   const [snapshot, setSnapshot] = useState<{ mappings: Mappings; dirty: boolean }>({ mappings: {}, dirty: false });
   const phase = useRef<Phase>("loading");
+  const [storageStatus, setStorageStatus] = useState<ChatStorageStatus>("loading");
+  const mountedRef = useRef(false);
   const pending = useRef<Update[]>([]);
   const writes = useRef(Promise.resolve());
 
@@ -29,11 +32,13 @@ function useMappings(): [Mappings, Dispatch<Update>] {
 
   useEffect(() => {
     let mounted = true;
+    mountedRef.current = true;
     const finish = (stored: Mappings, canPersist: boolean) => {
       if (!mounted) return;
       const savedUpdates = pending.current;
       pending.current = [];
       phase.current = canPersist ? "ready" : "failed";
+      setStorageStatus(canPersist ? "ready" : "read-error");
       // Apply early interaction to the loaded archive, not to an empty placeholder.
       setSnapshot(() => {
         const mappings = savedUpdates.reduce<Mappings>(applyUpdate, stored);
@@ -49,21 +54,27 @@ function useMappings(): [Mappings, Dispatch<Update>] {
         finish({}, false);
       },
     );
-    return () => { mounted = false; };
+    return () => { mounted = false; mountedRef.current = false; };
   }, []);
 
   useEffect(() => {
     if (!snapshot.dirty) return;
     const timer = setTimeout(() => {
       // A slow write must finish before the next snapshot can replace it.
-      writes.current = writes.current
-        .then(() => saveLocalMessages(snapshot.mappings))
-        .catch(error => { console.error("Error saving mappings:", error); });
+      writes.current = writes.current.then(async () => {
+        try {
+          await saveLocalMessages(snapshot.mappings);
+          if (mountedRef.current) setStorageStatus("ready");
+        } catch (error) {
+          if (mountedRef.current) setStorageStatus("write-error");
+          console.error("Error saving mappings:", error);
+        }
+      });
     }, 500);
     return () => clearTimeout(timer);
   }, [snapshot]);
 
-  return [snapshot.mappings, setMappings];
+  return [snapshot.mappings, setMappings, storageStatus];
 }
 
 export default useMappings;

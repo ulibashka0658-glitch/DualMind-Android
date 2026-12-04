@@ -35,7 +35,9 @@ test("slow hydration never saves an empty snapshot and preserves the archive wit
   act(() => { result.current[1](prev => ({ ...prev, ...data })); });
   await advance(1000);
   expect(save).not.toHaveBeenCalled();
+  expect(result.current[2]).toBe("loading");
   await act(async () => { wait.resolve(stored); });
+  expect(result.current[2]).toBe("ready");
   expect(result.current[0]).toEqual({ ...stored, ...data });
   await advance(500);
   expect(save).toHaveBeenCalledTimes(1);
@@ -50,6 +52,7 @@ test("failed hydration does not overwrite the database even after an edit", asyn
     await act(async () => {});
     act(() => { result.current[1](data); });
     expect(result.current[0]).toEqual(data);
+    expect(result.current[2]).toBe("read-error");
     await advance(1000);
     expect(save).not.toHaveBeenCalled();
   } finally { error.mockRestore(); }
@@ -74,4 +77,20 @@ test("a later write waits for a pending snapshot", async () => {
   await act(async () => { first.resolve(undefined); });
   expect(save).toHaveBeenCalledTimes(2);
   expect(save).toHaveBeenLastCalledWith(stored);
+});
+
+test("surfaces a write failure until a later snapshot saves successfully", async () => {
+  const error = jest.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    load.mockResolvedValue(stored);
+    save.mockRejectedValueOnce(new Error("storage full"));
+    const { result } = renderHook(useMappings);
+    await act(async () => {});
+    act(() => { result.current[1](prev => ({ ...prev, ...data })); });
+    await advance(500);
+    expect(result.current[2]).toBe("write-error");
+    act(() => { result.current[1](stored); });
+    await advance(500);
+    expect(result.current[2]).toBe("ready");
+  } finally { error.mockRestore(); }
 });

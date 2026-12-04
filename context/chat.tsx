@@ -1,4 +1,5 @@
 import useMappings from "@/hooks/use-mappings";
+import type { ChatStorageStatus } from "@/hooks/use-mappings";
 import useStoredString from "@/hooks/use-stored-string";
 import { deleteNode, MessageNode } from "message-nodes";
 import { createContext, Dispatch, ReactNode, SetStateAction, useContext, useState } from "react";
@@ -10,6 +11,7 @@ interface ChatContextProps {
   setRoot: Dispatch<SetStateAction<string | undefined>>;
   mappings: Record<string, MessageNode<string>>;
   setMappings: Dispatch<SetStateAction<Record<string, MessageNode<string>>>>;
+  storageStatus: ChatStorageStatus;
   deleteMessage: (id: string) => void;
 }
 
@@ -18,7 +20,7 @@ const ChatContext = createContext<ChatContextProps | undefined>(undefined);
 export function ChatContextProvider({ children }: { children: ReactNode }) {
   const [root, setRoot] = useStoredString("root-message-id");
   const [editing, setEditing] = useState<string | undefined>(undefined);
-  const [mappings, setMappings] = useMappings();
+  const [mappings, setMappings, storageStatus] = useMappings();
 
   const deleteMessage = (id: string) => {
     setMappings((prev) => deleteNode(prev, id));
@@ -31,6 +33,7 @@ export function ChatContextProvider({ children }: { children: ReactNode }) {
     setRoot,
     mappings,
     setMappings,
+    storageStatus,
     deleteMessage,
   };
 

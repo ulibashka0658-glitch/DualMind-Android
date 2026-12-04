@@ -1,3 +1,4 @@
+import ChatStorageNotice from "@/components/views/chat-storage-notice";
 import PromptInputGroup from "@/components/groups/prompt-input-group";
 import MessageView from "@/components/views/message/message-view";
 import { useChat, useSystem } from "@/context";
@@ -35,9 +36,7 @@ function Chat() {
     },
   });
 
-  if (root && !hasNode(mappings, root)) {
-    console.warn(`No conversation found for id ${root}`);
-  }
+  const activeRoot = root && hasNode(mappings, root) ? root : undefined;
 
   return (
     // The composer already sits `insets.bottom` above the screen edge, so the
@@ -51,8 +50,9 @@ function Chat() {
       keyboardVerticalOffset={-insets.bottom}
       style={styles.view}
     >
-      {root ? <FlatList
-        data={getConversation(mappings, root).slice(1)}
+      <ChatStorageNotice />
+      {activeRoot ? <FlatList
+        data={getConversation(mappings, activeRoot).slice(1)}
         style={styles.list}
         keyExtractor={(item) => item.id?.toString() ?? randomUUID()}
         renderItem={renderItem}

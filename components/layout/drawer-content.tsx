@@ -1,5 +1,6 @@
 import ChatButton from "@/components/buttons/chat-button";
 import { MaterialIconButton } from "@/components/buttons/icon-button";
+import ChatStorageNotice from "@/components/views/chat-storage-notice";
 import ConfirmView from "@/components/views/confirm-view";
 import { useChat, useSystem } from "@/context";
 import { retainArchivedMappings } from "@/utilities/archived-mappings";
@@ -145,6 +146,7 @@ function DrawerContent() {
           />
         </View>
       </View>
+      <ChatStorageNotice />
       <View style={styles.divider} />
       {/* Aware rather than plain: renaming a chat focuses a TextInput in this list. */}
       <KeyboardAwareScrollView style={styles.sessions} contentContainerStyle={styles.sessionsContent} bottomOffset={16}>
