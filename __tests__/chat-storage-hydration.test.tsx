@@ -191,3 +191,21 @@ test("edits during a read retry stay in memory and are not written over the arch
     expect(save).not.toHaveBeenCalled();
   } finally { error.mockRestore(); }
 });
+
+test("late callbacks from an unmounted history cannot update the reopened archive", async () => {
+  load.mockResolvedValue(stored);
+  const old = renderHook(useMappings);
+  await act(async () => {});
+  const dispatch = old.result.current[1];
+  const lateUpdate = jest.fn(() => data);
+  old.unmount();
+
+  const reopened = renderHook(useMappings);
+  await act(async () => {});
+  await act(async () => { await Promise.resolve(); dispatch(lateUpdate); });
+  await advance(500);
+
+  expect(lateUpdate).not.toHaveBeenCalled();
+  expect(reopened.result.current[0]).toEqual(stored);
+  expect(save).not.toHaveBeenCalled();
+});

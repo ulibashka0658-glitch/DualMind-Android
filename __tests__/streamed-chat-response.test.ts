@@ -17,6 +17,7 @@ test("a deferred chunk changes only its existing response, retaining intervening
 
 test("an absent or mismatched response does not recreate a removed conversation", () => {
   const onlyArchive = { archive: archived };
+  expect(applyStreamedChatResponse(onlyArchive, undefined, "late", time)).toBe(onlyArchive);
   expect(applyStreamedChatResponse(onlyArchive, response, "late", time)).toBe(onlyArchive);
 
   for (const other of [

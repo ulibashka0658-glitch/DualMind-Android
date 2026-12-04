@@ -88,12 +88,13 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
       }
     );
 
+    const target = next[responseId];
+    if (!target) return;
     setMappings(next);
     setRoot(root || parent);
 
     const conversation = getConversation(next, root || parent);
 
-    const target = next[responseId];
     let buffer = "";
     LLM.prompt(conversation, (chunk: string) => {
       buffer += chunk;

@@ -126,9 +126,10 @@ function MessageContentView({ message }: { message: MessageNode }) {
       }
     );
 
+    const target = next[responseId];
+    if (!target) return;
     setMappings(next);
 
-    const target = next[responseId];
     const chunks: string[] = [];
     try {
       LLM.prompt(

@@ -5,10 +5,11 @@ type Target = Pick<MessageNode<string>, "id" | "root" | "parent">;
 
 export function applyStreamedChatResponse(
   current: Record<string, MessageNode<string>>,
-  expected: Target,
+  expected: Target | undefined,
   content: string,
   updateTime: string,
 ): Record<string, MessageNode<string>> {
+  if (!expected) return current;
   const target = current[expected.id];
   if (!target || target.role !== "assistant" ||
       target.root !== expected.root || target.parent !== expected.parent) return current;

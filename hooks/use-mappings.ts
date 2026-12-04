@@ -16,12 +16,14 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
   const phase = useRef<Phase>("loading");
   const [storageStatus, setStorageStatus] = useState<ChatStorageStatus>("loading");
   const mountedRef = useRef(false);
+  const disposedRef = useRef(false);
   const pending = useRef<Update[]>([]);
   const writes = useRef(Promise.resolve());
   const editedAfterReadFailure = useRef(false);
   const retryingRead = useRef(false);
 
   const setMappings = useCallback((update: Update) => {
+    if (disposedRef.current) return;
     if (phase.current === "loading") {
       pending.current.push(update);
       return;
@@ -41,6 +43,7 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
   useEffect(() => {
     let mounted = true;
     mountedRef.current = true;
+    disposedRef.current = false;
     const finish = (stored: Mappings, canPersist: boolean) => {
       if (!mounted) return;
       const savedUpdates = pending.current;
@@ -63,7 +66,11 @@ function useMappings(): [Mappings, Dispatch<Update>, ChatStorageStatus, () => vo
         finish({}, false);
       },
     );
-    return () => { mounted = false; mountedRef.current = false; };
+    return () => {
+      mounted = false;
+      mountedRef.current = false;
+      disposedRef.current = true;
+    };
   }, []);
 
   useLayoutEffect(() => {
