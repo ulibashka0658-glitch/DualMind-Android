@@ -1,6 +1,7 @@
 import { MaterialIconButton } from "@/components/buttons/icon-button";
 import Dropdown from "@/components/dropdowns/dropdown";
 import { useLLM, useSystem } from "@/context";
+import { importedModelDeletion } from "@/utilities/imported-model-deletion";
 import { nativeDownloads, nativeDownloaderAvailable } from "@/utils/dualmind-native-download";
 import HuggingfaceModelsRaw from "@/models.json";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -375,23 +376,29 @@ function Download() {
   const [tab, setTab] = useState<"library" | "catalog">("library");
   const [search, setSearch] = useState("");
   const deletingRef = useRef(false);
+  const [deleting, setDeleting] = useState(false);
+  const currentLibrary = useRef({ busy, modelKey, modelFiles, projectorFiles, setModelFiles });
+  currentLibrary.current = { busy, modelKey, modelFiles, projectorFiles, setModelFiles };
   const deleteImportedModel = (key: string) => {
-    if (!key.endsWith("(local)") || busy || key === modelKey || deletingRef.current || !setModelFiles) return;
+    const shownUri = modelFiles?.[key];
+    if (!shownUri || !key.endsWith(" (local)") || busy || key === modelKey || deletingRef.current || !setModelFiles) return;
     Alert.alert("Удалить локальную модель?", "Файл будет удалён с устройства. Это действие нельзя отменить.", [
       { text: "Отмена", style: "cancel" },
       { text: "Удалить", style: "destructive", onPress: () => {
-        if (deletingRef.current || busy || key === modelKey) return;
-        const uri = modelFiles?.[key];
-        const root = FileSystem.documentDirectory + "local-models/";
-        if (!uri || !FileSystem.documentDirectory || !uri.startsWith(root) || uri.slice(root.length).includes("/")) {
-          Alert.alert("Удаление недоступно", "Для этой модели безопасное удаление пока не поддерживается.");
+        if (deletingRef.current) return;
+        const latest = currentLibrary.current;
+        if (latest.setModelFiles !== setModelFiles) return;
+        const decision = importedModelDeletion(key, shownUri, FileSystem.documentDirectory, latest);
+        if ("refusal" in decision) {
+          const message = decision.refusal === "shared" ? "Этот файл используется другой записью библиотеки."
+            : decision.refusal === "changed" ? "Состояние модели изменилось. Файл не удалён."
+            : "Для этой модели безопасное удаление пока не поддерживается.";
+          Alert.alert("Удаление недоступно", message);
           return;
         }
-        if (Object.entries(modelFiles ?? {}).some(([otherKey, otherUri]) => otherKey !== key && otherUri === uri)) {
-          Alert.alert("Удаление недоступно", "Этот файл используется другой записью библиотеки.");
-          return;
-        }
+        const { uri } = decision;
         deletingRef.current = true;
+        setDeleting(true);
         void (async () => {
           try {
             await FileSystem.deleteAsync(uri);
@@ -406,6 +413,7 @@ function Download() {
             Alert.alert("Не удалось удалить модель");
           } finally {
             deletingRef.current = false;
+            setDeleting(false);
           }
         })();
       } },
@@ -461,7 +469,7 @@ function Download() {
             <Text style={{ color: tab === item ? colorScheme.onPrimary : colorScheme.onPrimaryContainer }}>{item === "library" ? "Скачанные модели" : "Скачать модели"}</Text>
           </TouchableOpacity>
         ))}
-        <TouchableOpacity accessibilityRole="button" disabled={busy || !pickModelFile} onPress={() => { void pickModelFile?.().catch(() => Alert.alert("Не удалось импортировать модель")); }}
+        <TouchableOpacity accessibilityRole="button" disabled={busy || deleting || !pickModelFile} onPress={() => { if (!deletingRef.current) void pickModelFile?.().catch(() => Alert.alert("Не удалось импортировать модель")); }}
           style={{ padding: 12, borderRadius: 16, backgroundColor: colorScheme.primaryContainer, opacity: busy || !pickModelFile ? 0.5 : 1 }}>
           <Text style={{ color: colorScheme.onPrimaryContainer }}>Импорт GGUF</Text>
         </TouchableOpacity>
@@ -479,8 +487,8 @@ function Download() {
                 GGUF{fileSizes[key] !== undefined ? " • " + (fileSizes[key] / (1024 ** 3)).toFixed(2) + " ГБ" : " • размер неизвестен"}
                 {key.endsWith("(local)") ? " • импортирована" : " • скачана"}
               </Text>
-              <TouchableOpacity accessibilityRole="button" disabled={busy || !setModelKey || (modelKey === key && ready)}
-                onPress={() => { setProjectorKey?.(projectorFiles?.[key] ? key : undefined); setModelKey?.(key); }}
+              <TouchableOpacity accessibilityRole="button" disabled={busy || deleting || !setModelKey || (modelKey === key && ready)}
+                onPress={() => { if (!deletingRef.current) { setProjectorKey?.(projectorFiles?.[key] ? key : undefined); setModelKey?.(key); } }}
                 style={{ padding: 12, borderRadius: 12, backgroundColor: colorScheme.primaryContainer, opacity: busy ? 0.5 : 1 }}>
                 <Text style={{ color: colorScheme.onPrimaryContainer }}>{modelKey === key ? (busy ? "Загрузка / ожидание" : ready ? "Активна" : "Загрузить в память") : "Выбрать модель"}</Text>
               </TouchableOpacity>
@@ -490,7 +498,7 @@ function Download() {
                 <Text style={{ color: colorScheme.onPrimaryContainer }}>Выгрузить модель из памяти (файл останется)</Text>
               </TouchableOpacity>}
               {key.endsWith("(local)") && <TouchableOpacity accessibilityRole="button"
-                disabled={busy || modelKey === key || !setModelFiles}
+                disabled={busy || deleting || modelKey === key || !setModelFiles}
                 onPress={() => deleteImportedModel(key)}
                 style={{ padding: 10, borderRadius: 12, backgroundColor: colorScheme.errorContainer, opacity: busy || modelKey === key ? 0.5 : 1 }}>
                 <Text style={{ color: colorScheme.onErrorContainer }}>{modelKey === key ? "Сначала выгрузите или переключите модель" : "Удалить локальную модель"}</Text>
