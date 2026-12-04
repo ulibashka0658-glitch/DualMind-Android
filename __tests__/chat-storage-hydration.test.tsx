@@ -1,0 +1,77 @@
+import { act, renderHook } from "@testing-library/react-native";
+import { loadLocalMessages, saveLocalMessages } from "@/utilities/local-db";
+import useMappings from "@/hooks/use-mappings";
+
+jest.mock("@/utilities/local-db", () => ({
+  loadLocalMessages: jest.fn(),
+  saveLocalMessages: jest.fn(),
+}));
+
+const load = jest.mocked(loadLocalMessages);
+const save = jest.mocked(saveLocalMessages);
+const stored = { archived: { id: "archived", role: "system", root: "archived", content: "", metadata: { archived: true } } };
+const data = { active: { id: "active", role: "user", root: "active", content: "test" } };
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+}
+async function advance(ms: number) {
+  await act(async () => { jest.advanceTimersByTime(ms); });
+}
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  load.mockReset();
+  save.mockReset().mockResolvedValue(undefined);
+});
+afterEach(() => { jest.useRealTimers(); });
+
+test("slow hydration never saves an empty snapshot and preserves the archive with early edits", async () => {
+  const wait = deferred<typeof stored>();
+  load.mockReturnValue(wait.promise);
+  const { result } = renderHook(useMappings);
+  act(() => { result.current[1](prev => ({ ...prev, ...data })); });
+  await advance(1000);
+  expect(save).not.toHaveBeenCalled();
+  await act(async () => { wait.resolve(stored); });
+  expect(result.current[0]).toEqual({ ...stored, ...data });
+  await advance(500);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith({ ...stored, ...data });
+});
+
+test("failed hydration does not overwrite the database even after an edit", async () => {
+  const error = jest.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    load.mockRejectedValue(new Error("storage unavailable"));
+    const { result } = renderHook(useMappings);
+    await act(async () => {});
+    act(() => { result.current[1](data); });
+    expect(result.current[0]).toEqual(data);
+    await advance(1000);
+    expect(save).not.toHaveBeenCalled();
+  } finally { error.mockRestore(); }
+});
+
+test("a later write waits for a pending snapshot", async () => {
+  const first = deferred<void>();
+  load.mockResolvedValue(stored);
+  save.mockReturnValueOnce(first.promise);
+  const { result } = renderHook(useMappings);
+  await act(async () => {});
+  await advance(500);
+  expect(save).not.toHaveBeenCalled();
+
+  act(() => { result.current[1](prev => ({ ...prev, ...data })); });
+  await advance(500);
+  expect(save).toHaveBeenCalledTimes(1);
+  act(() => { result.current[1](stored); });
+  await advance(500);
+  expect(save).toHaveBeenCalledTimes(1);
+
+  await act(async () => { first.resolve(undefined); });
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith(stored);
+});
