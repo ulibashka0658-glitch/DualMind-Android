@@ -1,6 +1,7 @@
 import { MaterialIconButton } from "@/components/buttons/icon-button";
 import Dropdown from "@/components/dropdowns/dropdown";
 import { useLLM, useSystem } from "@/context";
+import { catalogNativeKey, forgetCatalogNativeTransfers, prepareCatalogNativeTransfer } from "@/utilities/catalog-native-transfers";
 import { importedModelDeletion } from "@/utilities/imported-model-deletion";
 import { nativeDownloads, nativeDownloaderAvailable } from "@/utils/dualmind-native-download";
 import HuggingfaceModelsRaw from "@/models.json";
@@ -24,7 +25,7 @@ const HuggingfaceModels = HuggingfaceModelsRaw as Array<HuggingfaceModel>;
 const activeTransfers = new Set<string>();
 
 function ModelDownload({ source }: { source: HuggingfaceModel }) {
-  const { modelFiles, setModelFiles, modelKey, setModelKey, projectorFiles, setProjectorFiles, projectorKey, setProjectorKey } = useLLM();
+  const { modelFiles, setModelFiles, modelKey, setModelKey, projectorFiles, setProjectorFiles, projectorKey, setProjectorKey, busy } = useLLM();
   const { colorScheme } = useSystem();
   const { id, name, repo, branch, tags } = source;
 
@@ -68,7 +69,7 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
 
   const useNative = nativeDownloaderAvailable();
   const [nativeStatus, setNativeStatus] = useState("");
-  const downloadModel = async () => {
+  const downloadModel = async (reattach = false) => {
     if (downloaded) return;
 
     if (activeKeyRef.current || activeTransfers.has(modelFilePath) || (projectorFilePath && activeTransfers.has(projectorFilePath))) return;
@@ -84,13 +85,13 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
     try {
       const transfer = async (url: string, path: string, update: (p: FileSystem.DownloadProgressData) => void, projector = false) => {
         if (useNative) {
-          const key = JSON.stringify([currentKey, url, projector]);
           const filename = url.slice(url.lastIndexOf("/") + 1);
-          await nativeDownloads.enqueue(key, url, filename);
+          const key = await prepareCatalogNativeTransfer(nativeDownloads.enqueue, currentKey, url, filename, projector, reattach);
           while (true) {
             // Keep observing Android DownloadManager after this screen unmounts.
             // Context setters remain valid; only local UI updates require mountedRef.
             const snapshot = await nativeDownloads.query(key);
+            if (!snapshot && reattach && !projector) return undefined;
             if (!snapshot || snapshot.state === "failed" || snapshot.state === "unknown") {
               throw new Error("Android download failed: " + (snapshot?.reason ?? "missing record"));
             }
@@ -159,10 +160,10 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
     if (!useNative || downloaded || isDownloading || !modelFileName) return;
     let alive = true;
     const restore = async () => {
-      const key = JSON.stringify([currentKey, modelUrl, false]);
+      const key = catalogNativeKey(currentKey, modelUrl);
       const snapshot = await nativeDownloads.query(key);
       if (alive && snapshot && ["pending", "running", "waiting", "completed"].includes(snapshot.state)) {
-        void downloadModel();
+        void downloadModel(true);
       }
     };
     void restore().catch(error => console.error("Download restoration failed:", error));
@@ -195,50 +196,76 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
     }
   };
 
-  const deleteModel = async () => {
+  const catalogSelection = { currentKey, busy, modelKey, projectorKey, modelFiles, projectorFiles };
+  const latestCatalog = useRef(catalogSelection);
+  latestCatalog.current = catalogSelection;
+
+  const deleteModel = () => {
     const existing = modelFiles?.[currentKey];
-    if (!existing) return;
+    const existingProjector = projectorFiles?.[currentKey];
+    if (!existing || busy || modelKey === currentKey || projectorKey === currentKey) return;
 
-    // If THIS file is downloading, cancel first so you don't delete mid-stream
-    if (downloadRef.current && activeKeyRef.current === currentKey) {
-      try { await downloadRef.current.cancelAsync(); } catch {}
-      if (projectorDownloadRef.current) {
-        try { await projectorDownloadRef.current.cancelAsync(); } catch {}
-        projectorDownloadRef.current = null;
-      }
-      downloadRef.current = null;
-      activeKeyRef.current = null;
-      if (mountedRef.current) {
-        setProgress(undefined);
-        setProjectorProgress(undefined);
-      }
-    }
+    Alert.alert("Удалить модель?", "Файлы этой версии будут удалены с устройства.", [
+      { text: "Отмена", style: "cancel" },
+      { text: "Удалить", style: "destructive", onPress: () => {
+        const latest = latestCatalog.current;
+        if (!mountedRef.current || latest.currentKey !== currentKey || latest.busy ||
+          latest.modelKey === currentKey || latest.projectorKey === currentKey ||
+          latest.modelFiles?.[currentKey] !== existing ||
+          latest.projectorFiles?.[currentKey] !== existingProjector ||
+          activeKeyRef.current || activeTransfers.has(modelFilePath) ||
+          (projectorFilePath && activeTransfers.has(projectorFilePath))) return;
+        const targetUris = [existing, existingProjector].filter(Boolean);
+        if ([latest.modelFiles, latest.projectorFiles].some(files =>
+          Object.entries(files ?? {}).some(([key, uri]) => key !== currentKey && targetUris.includes(uri)))) {
+          Alert.alert("Удаление недоступно", "Этот файл используется другой моделью.");
+          return;
+        }
+        activeKeyRef.current = currentKey;
+        activeTransfers.add(modelFilePath);
+        if (projectorFilePath) activeTransfers.add(projectorFilePath);
 
-    try {
-      await FileSystem.deleteAsync(existing, { idempotent: true });
-      setModelFiles?.((prev) => {
-        const updated = { ...prev };
-        delete updated[currentKey];
-        return updated;
-      });
-      if (modelKey === currentKey) setModelKey?.(undefined);
-
-      const existingProjector = projectorFiles?.[currentKey];
-      if (existingProjector) {
-        await FileSystem.deleteAsync(existingProjector, { idempotent: true });
-        setProjectorFiles?.((prev) => {
-          const updated = { ...prev };
-          delete updated[currentKey];
-          return updated;
-        });
-        if (projectorKey === currentKey) setProjectorKey?.(undefined);
-      }
-    } catch (error) {
-      console.error("Delete failed:", error);
-    }
+        void (async () => {
+          try {
+            if (useNative) await forgetCatalogNativeTransfers(nativeDownloads.cancel, currentKey, modelUrl, projectorUrl);
+            const current = latestCatalog.current;
+            if (!mountedRef.current || current.busy || current.modelKey === currentKey ||
+              current.projectorKey === currentKey || current.modelFiles?.[currentKey] !== existing ||
+              current.projectorFiles?.[currentKey] !== existingProjector) {
+              if (mountedRef.current) Alert.alert("Состояние модели изменилось. Файлы не удалены.");
+              return;
+            }
+            await FileSystem.deleteAsync(existing, { idempotent: true });
+            setModelFiles?.(prev => {
+              if (prev?.[currentKey] !== existing) return prev;
+              const updated = { ...prev };
+              delete updated[currentKey];
+              return updated;
+            });
+            if (existingProjector) {
+              await FileSystem.deleteAsync(existingProjector, { idempotent: true });
+              setProjectorFiles?.(prev => {
+                if (prev?.[currentKey] !== existingProjector) return prev;
+                const updated = { ...prev };
+                delete updated[currentKey];
+                return updated;
+              });
+            }
+          } catch (error) {
+            console.error("Delete failed:", error);
+            if (mountedRef.current) Alert.alert("Не удалось удалить модель");
+          } finally {
+            activeKeyRef.current = null;
+            activeTransfers.delete(modelFilePath);
+            if (projectorFilePath) activeTransfers.delete(projectorFilePath);
+          }
+        })();
+      } },
+    ]);
   };
 
   const selectModel = () => {
+    if (activeKeyRef.current || activeTransfers.has(modelFilePath)) return;
     const existing = modelFiles?.[currentKey];
     if (!existing) {
       console.warn("Model file not found, cannot select");
@@ -348,7 +375,7 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
           size={18}
           style={styles.button}
           color={colorScheme.onPrimaryContainer}
-          onPress={downloadModel}
+          onPress={() => void downloadModel()}
         />
       )}
 
@@ -359,6 +386,7 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
             size={18}
             style={styles.deleteButton}
             color={colorScheme.onErrorContainer}
+            disabled={busy || modelKey === currentKey || projectorKey === currentKey}
             onPress={deleteModel}
           />
           <TouchableOpacity onPress={selectModel}>
