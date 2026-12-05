@@ -64,3 +64,16 @@ session ID in the app's result. The ordinary APK job does not run this test.
 The QA artifact is uploaded first, so an unavailable emulator is distinguishable
 from a failed build. This covers native Android provider cancellation, not
 Samsung-specific behavior, browser return, sign-in or a real model API.
+
+For the existing authorized Termux phone connection, the same provider runner
+can check eligibility without touching the screen:
+`python -B tools/android_qa_emulator_smoke.py --phone-preflight 1681`
+(use the exact verified QA version installed on the device). It requires owner
+profile 0, the existing authorized transport and matching boot ID, an awake
+screen already focused on QA, and at least ten minutes without interaction.
+It never wakes, unlocks, opens an app or changes settings. If eligible and
+the QA settings view is already open with Diagnostics collapsed, replace
+`--phone-preflight` with `--phone-run` to check both socket closures and the
+matching result. It stops before UI input if QA loses focus. Do not start a
+second port 18766 server before this mode; the runner starts and cleans up
+its own local fixture.

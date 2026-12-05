@@ -1,4 +1,5 @@
 """Prove a shipped QA APK cancels two requests on an isolated Android emulator."""
+import argparse
 import os
 import re
 import subprocess
@@ -9,6 +10,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SERIAL = "emulator-5554"
+PHONE = False
+PHONE_TRANSPORT = re.compile(r"198\.18\.0\.1:[0-9]+")
 QA = "com.danemadsen.maid.qa"
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 DIAGNOSTICS = ("Diagnostics and connection", "Диагностика и подключение")
@@ -20,9 +23,71 @@ def adb(*args, timeout=15):
     return subprocess.check_output(["adb", "-s", SERIAL, *args], text=True, timeout=timeout)
 
 
+class PhoneUnavailable(RuntimeError):
+    pass
+
+
+def phone_state(power, windows, *, check_idle):
+    if not re.search(r"^\s*mWakefulness=Awake\s*$", power, re.M):
+        return "screen-not-awake"
+    focus = re.search(r"^\s*mCurrentFocus=Window\{[^\n]*?\su0\s+([^/\s}]+)/", windows, re.M)
+    if not focus or focus.group(1) != QA:
+        return "qa-not-focused"
+    if check_idle:
+        idle = re.search(r"mLastInteractivePowerHintTime=.*?\(([0-9]+) ms ago\)", power)
+        if not idle or int(idle.group(1)) < 600_000:
+            return "recent-or-unknown-interaction"
+    return "ready"
+
+
+def require_phone_screen(*, check_idle=False):
+    power = adb("shell", "dumpsys", "power")
+    if not re.search(r"^\s*mWakefulness=Awake\s*$", power, re.M):
+        raise PhoneUnavailable("screen-not-awake")
+    status = phone_state(power, adb("shell", "dumpsys", "window", "displays"), check_idle=check_idle)
+    if status != "ready":
+        raise PhoneUnavailable(status)
+
+
+def select_phone(version):
+    global SERIAL, PHONE
+    if os.getenv("GITHUB_ACTIONS") == "true" or not str(Path.home()).startswith("/data/data/com.termux/"):
+        raise PhoneUnavailable("not-the-authorized-Termux-environment")
+    listing = subprocess.check_output(["adb", "devices"], text=True, timeout=8)
+    candidates = [parts[0] for line in listing.splitlines() if len(parts := line.split()) >= 2
+                  and PHONE_TRANSPORT.fullmatch(parts[0]) and parts[1] == "device"]
+    if len(candidates) != 1:
+        raise PhoneUnavailable("exact-authorized-ADB-transport-not-unique")
+    SERIAL = candidates[0]
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    if not re.fullmatch(UUID, boot) or adb("shell", "cat", "/proc/sys/kernel/random/boot_id").strip() != boot:
+        raise PhoneUnavailable("boot-identity-mismatch")
+    if adb("shell", "am", "get-current-user").strip() != "0":
+        raise PhoneUnavailable("owner-profile-not-active")
+    package = adb("shell", "dumpsys", "package", QA)
+    if not re.search(rf"^\s*versionCode={version}(?:\s|$)", package, re.M):
+        raise PhoneUnavailable("QA-version-mismatch")
+    require_phone_screen(check_idle=True)
+    PHONE = True
+
+
+def input_event(*args):
+    if PHONE:
+        require_phone_screen()
+    adb("shell", "input", *args)
+
+
 def hierarchy():
-    adb("shell", "uiautomator", "dump", "/sdcard/dualmind-ci.xml")
-    return ET.fromstring(adb("exec-out", "cat", "/sdcard/dualmind-ci.xml"))
+    if PHONE:
+        require_phone_screen()
+    path = f"/data/local/tmp/dualmind-qa-{os.getpid()}.xml"
+    try:
+        adb("shell", "uiautomator", "dump", path)
+        if PHONE:
+            require_phone_screen()
+        return ET.fromstring(adb("exec-out", "cat", path))
+    finally:
+        adb("shell", "rm", "-f", path)
 
 
 def point(tree, labels):
@@ -59,8 +124,8 @@ def find(labels):
         found = point(tree, labels)
         if found:
             return found
-        adb("shell", "input", "swipe", str(width // 2), str(height * 4 // 5),
-            str(width // 2), str(height // 4), "300")
+        input_event("swipe", str(width // 2), str(height * 4 // 5),
+                    str(width // 2), str(height // 4), "300")
     raise RuntimeError("Expected QA control is not visible: " + labels[0])
 
 
@@ -76,14 +141,18 @@ def closed_session(log):
     return matches[0][0]
 
 
-def check():
+def check_emulator():
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.getenv("DUALMIND_ANDROID_QA") != "1" or os.getenv("GITHUB_REF") != "refs/heads/maid-base"
             or os.getenv("GITHUB_REPOSITORY") != "ulibashka0658-glitch/DualMind-Android"
             or adb("emu", "avd", "name").splitlines()[0] != "dualmind-ci-smoke"
             or adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"):
         raise RuntimeError("Refusing to run outside the isolated QA emulator")
-    adb("shell", "input", "tap", *map(str, find(DIAGNOSTICS)))
+    check_provider()
+
+
+def check_provider():
+    input_event("tap", *map(str, find(DIAGNOSTICS)))
     position = find(PROBE)
     fixture = Path(__file__).parent / "local-dialogue" / "provider_loopback_probe.py"
     with tempfile.TemporaryFile() as output:
@@ -101,8 +170,11 @@ def check():
                 time.sleep(0.1)
             else:
                 raise RuntimeError("QA localhost fixture did not become ready")
-            adb("shell", "input", "tap", *map(str, position))
-            server.wait(timeout=25)
+            input_event("tap", *map(str, position))
+            try:
+                server.wait(timeout=25)
+            except subprocess.TimeoutExpired as error:
+                raise RuntimeError(f"Native provider probe timed out. Fixture log:\n{read()}") from error
             log = read()
             session = closed_session(log)
             if server.returncode or not session:
@@ -122,4 +194,22 @@ def check():
 
 
 if __name__ == "__main__":
-    check()
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--phone-preflight", metavar="QA_VERSION", type=int)
+    mode.add_argument("--phone-run", metavar="QA_VERSION", type=int)
+    args = parser.parse_args()
+    version = args.phone_preflight if args.phone_preflight is not None else args.phone_run
+    if version is None:
+        check_emulator()
+    else:
+        try:
+            if not 1 <= version <= 2_147_483_647:
+                raise PhoneUnavailable("invalid-QA-version")
+            select_phone(version)
+            print("phone-preflight: QA screen ready and verified")
+            if args.phone_run is not None:
+                check_provider()
+        except PhoneUnavailable as error:
+            print(f"phone-preflight: {error}", file=sys.stderr)
+            sys.exit(2)
