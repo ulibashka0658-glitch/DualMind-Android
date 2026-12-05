@@ -82,11 +82,17 @@ it("forgets the exact completed job before deleting its file, and does not resto
   expect(mockCancel.mock.invocationCallOrder[0]).toBeLessThan(mockUnlink.mock.invocationCallOrder[0]);
   expect(mockModels.modelFiles).toEqual({});
   app.unmount();
+  mockQuery.mockClear();
   render(<Harness />);
-  await waitFor(() => expect(mockQuery).toHaveBeenCalledWith(key));
+
+  // The new mount must make its own lookup; await that native reply directly
+  // instead of polling a spy that might already have been called on deletion.
+  expect(mockQuery).toHaveBeenCalledTimes(1);
+  expect(mockQuery).toHaveBeenCalledWith(key);
+  await act(async () => { expect(await mockQuery.mock.results[0].value).toBeNull(); });
   expect(mockEnqueue).not.toHaveBeenCalled();
   expect(mockImport).not.toHaveBeenCalled();
-});
+}, 15_000); // Includes the suite's cold React Native render and a remount.
 
 it("leaves the model file and mapping intact if Android refuses to forget the job", async () => {
   mockCancel.mockResolvedValue(false);
