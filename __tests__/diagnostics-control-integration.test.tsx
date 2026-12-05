@@ -1,5 +1,6 @@
 import React from "react";
-import { Alert } from "react-native";
+import { Alert, Share } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import DiagnosticsSettingsGroup from "../components/groups/diagnostics-settings-group";
 
@@ -16,6 +17,7 @@ jest.mock("@/context/ui-language", () => ({
   translateUi: (_language: string, _ru: string, en: string) => en,
 }));
 jest.mock("expo-application", () => ({}));
+jest.mock("expo-clipboard", () => ({ setStringAsync: jest.fn() }));
 jest.mock("expo-device", () => ({}));
 jest.mock("expo-network", () => ({ getNetworkStateAsync: jest.fn() }));
 jest.mock("expo-crypto", () => ({ randomUUID: jest.fn(() => "local-command-" + Math.random().toString(36).slice(2)) }));
@@ -111,4 +113,30 @@ test("diagnostic controls are collapsed initially and can be toggled", () => {
   expect(screen.getByText("Check local commands")).toBeTruthy();
   fireEvent.press(screen.getByText("Collapse"));
   expect(screen.queryByText("Check local commands")).toBeNull();
+});
+
+
+test.each(["copied", "refused", "rejected"] as const)("copy diagnostic result: %s", async outcome => {
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  const share = jest.spyOn(Share, "share").mockResolvedValue({ action: Share.sharedAction });
+  const clipboard = jest.mocked(Clipboard.setStringAsync);
+  clipboard.mockReset();
+  if (outcome === "rejected") clipboard.mockRejectedValueOnce(new Error("clipboard unavailable"));
+  else clipboard.mockResolvedValueOnce(outcome === "copied");
+
+  const screen = render(<DiagnosticsSettingsGroup />);
+  fireEvent.press(screen.getByText("Expand"));
+  fireEvent.press(screen.getByText("Check local commands"));
+  await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+  const [, message, buttons] = alert.mock.calls[0];
+  expect(clipboard).not.toHaveBeenCalled();
+  expect(share).not.toHaveBeenCalled();
+
+  const copy = buttons?.find(b => b.text === "Copy result");
+  expect(copy?.onPress).toBeDefined();
+  await act(async () => { await copy?.onPress?.(); });
+  expect(clipboard).toHaveBeenCalledTimes(1);
+  expect(clipboard).toHaveBeenCalledWith(message);
+  expect(share).not.toHaveBeenCalled();
+  expect(alert.mock.calls[1][0]).toBe(outcome === "copied" ? "Copied" : "Error");
 });

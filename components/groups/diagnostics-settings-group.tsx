@@ -2,6 +2,7 @@ import { useUiLanguage, translateUi } from "@/context/ui-language";
 import { useLLM, useSystem } from "@/context";
 import { isExpoLoopbackDiagnosticEnabled } from "@/context/language-model/expo-loopback-availability";
 import * as Application from "expo-application";
+import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import * as Network from "expo-network";
 import { getLogs, subscribeLogs } from "@/utilities/logger";
@@ -64,7 +65,22 @@ export default function DiagnosticsSettingsGroup() {
     const value = JSON.stringify(result, null, 2);
     Alert.alert(title, value, [
       { text: t("Закрыть", "Close"), style: "cancel" },
-      { text: t("Скопировать / поделиться", "Copy / Share"), onPress: () => { void Share.share({ message: value }); } },
+      { text: t("Поделиться", "Share"), onPress: () => {
+        void Share.share({ message: value }).catch(() => {
+          Alert.alert(t("Ошибка", "Error"), t("Не удалось поделиться результатом.", "Could not share the result."));
+        });
+      } },
+      { text: t("Скопировать результат", "Copy result"), onPress: async () => {
+        try {
+          if (await Clipboard.setStringAsync(value)) {
+            Alert.alert(t("Скопировано", "Copied"), t("Результат сохранён в буфер обмена.", "Result copied to clipboard."));
+            return;
+          }
+        } catch {
+          // A denied or unavailable clipboard must not fall back to external sharing.
+        }
+        Alert.alert(t("Ошибка", "Error"), t("Не удалось скопировать результат.", "Could not copy the result."));
+      } },
     ]);
   };
 
