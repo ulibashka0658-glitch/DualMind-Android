@@ -49,16 +49,26 @@ def require_phone_screen(*, check_idle=False):
         raise PhoneUnavailable(status)
 
 
+def select_phone_transport(listing):
+    # Report the reason without exposing serials or changing the ADB connection.
+    rows = [parts for line in listing.splitlines() if len(parts := line.split()) >= 2
+            and PHONE_TRANSPORT.fullmatch(parts[0])]
+    if not rows:
+        raise PhoneUnavailable("expected-adb-transport-not-listed")
+    candidates = [parts[0] for parts in rows if parts[1] == "device"]
+    if not candidates:
+        raise PhoneUnavailable("expected-adb-transport-not-authorized-or-offline")
+    if len(candidates) != 1:
+        raise PhoneUnavailable("exact-authorized-ADB-transport-not-unique")
+    return candidates[0]
+
+
 def select_phone(version):
     global SERIAL, PHONE
     if os.getenv("GITHUB_ACTIONS") == "true" or not str(Path.home()).startswith("/data/data/com.termux/"):
         raise PhoneUnavailable("not-the-authorized-Termux-environment")
     listing = subprocess.check_output(["adb", "devices"], text=True, timeout=8)
-    candidates = [parts[0] for line in listing.splitlines() if len(parts := line.split()) >= 2
-                  and PHONE_TRANSPORT.fullmatch(parts[0]) and parts[1] == "device"]
-    if len(candidates) != 1:
-        raise PhoneUnavailable("exact-authorized-ADB-transport-not-unique")
-    SERIAL = candidates[0]
+    SERIAL = select_phone_transport(listing)
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     if not re.fullmatch(UUID, boot) or adb("shell", "cat", "/proc/sys/kernel/random/boot_id").strip() != boot:
         raise PhoneUnavailable("boot-identity-mismatch")

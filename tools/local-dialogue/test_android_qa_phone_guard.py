@@ -10,6 +10,24 @@ QA_WINDOW = "\n    mCurrentFocus=Window{f019 u0 com.danemadsen.maid.qa/.MainActi
 
 
 class PhoneGuardTest(unittest.TestCase):
+    def test_empty_and_unrelated_adb_lists_are_not_expected_transport(self):
+        for listing in ("List of devices attached\n", "emulator-5554 device\n"):
+            with self.assertRaisesRegex(phone["PhoneUnavailable"], "^expected-adb-transport-not-listed$"):
+                phone["select_phone_transport"](listing)
+
+    def test_expected_transport_can_be_seen_but_unavailable(self):
+        for status in ("offline", "unauthorized"):
+            with self.assertRaisesRegex(phone["PhoneUnavailable"], "^expected-adb-transport-not-authorized-or-offline$"):
+                phone["select_phone_transport"](f"198.18.0.1:12345 {status}\n")
+
+    def test_multiple_authorized_expected_transports_are_still_rejected(self):
+        with self.assertRaisesRegex(phone["PhoneUnavailable"], "^exact-authorized-ADB-transport-not-unique$"):
+            phone["select_phone_transport"]("198.18.0.1:12345 device\n198.18.0.1:54321 device\n")
+
+    def test_only_one_authorized_expected_transport_is_selected(self):
+        listing = "emulator-5554 device\n198.18.0.1:12345 device\n198.18.0.1:54321 offline\n"
+        self.assertEqual(phone["select_phone_transport"](listing), "198.18.0.1:12345")
+
     def test_idle_qa_is_eligible(self):
         self.assertEqual(state(AWAKE, QA_WINDOW, check_idle=True), "ready")
 
