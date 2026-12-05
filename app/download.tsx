@@ -70,7 +70,8 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
   const useNative = nativeDownloaderAvailable();
   const [nativeStatus, setNativeStatus] = useState("");
   const downloadModel = async (reattach = false) => {
-    if (downloaded) return;
+    const selectionAtStart = latestCatalog.current;
+    if (downloaded || selectionAtStart.currentKey !== currentKey) return;
 
     if (activeKeyRef.current || activeTransfers.has(modelFilePath) || (projectorFilePath && activeTransfers.has(projectorFilePath))) return;
     if (!FileSystem.documentDirectory || !modelFileName || !setModelFiles || !setModelKey) {
@@ -124,18 +125,28 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
       };
       const uri = await transfer(modelUrl, modelFilePath, setProgress);
       if (!uri || pauseRequested.current) return;
+      let hasProjector = false;
       if (projectorUrl && projectorFilePath) {
         if (!setProjectorFiles || !setProjectorKey) throw new Error("Projector storage unavailable");
         const projectorUri = await transfer(projectorUrl, projectorFilePath, setProjectorProgress, true);
         if (!projectorUri || pauseRequested.current) return;
         setProjectorFiles(prev => ({ ...prev, [currentKey]: projectorUri }));
-        setProjectorKey(currentKey);
-      } else {
-        setProjectorKey?.(undefined);
+        hasProjector = true;
       }
       setModelFiles(prev => ({ ...prev, [currentKey]: uri }));
-      if (mountedRef.current) setModelKey(currentKey);
-      if (mountedRef.current) Alert.alert("Файл скачан / File downloaded", name + " " + tag);
+
+      // Restoring a download only repopulates the library. It is not a request
+      // to replace the user's active model or its projector.
+      if (!reattach && mountedRef.current) {
+        const selection = latestCatalog.current;
+        if (!selection.busy && selection.currentKey === currentKey &&
+            selection.modelKey === selectionAtStart.modelKey &&
+            selection.projectorKey === selectionAtStart.projectorKey) {
+          setProjectorKey?.(hasProjector ? currentKey : undefined);
+          setModelKey(currentKey);
+        }
+        Alert.alert("Файл скачан / File downloaded", name + " " + tag);
+      }
     } catch (error) {
       console.error("Download failed:", error);
       if (mountedRef.current) Alert.alert("Ошибка загрузки / Download error", error instanceof Error ? error.message.replace(/https?:\/\/\S+/g, "[URL]") : "Unknown error");

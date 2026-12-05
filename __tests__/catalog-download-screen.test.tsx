@@ -9,11 +9,18 @@ const mockQuery = jest.fn<Promise<{ state: string; bytes: number; total: number 
 const mockEnqueue = jest.fn<Promise<string>, [string, string, string]>();
 const mockImport = jest.fn<Promise<string>, [string]>();
 const mockUnlink = jest.fn<Promise<void>, [string]>();
+const mockSelectModel = jest.fn();
+const mockSelectProjector = jest.fn();
+const mockRememberProjector = jest.fn();
+let mockActiveModel = "active:Q8";
 type ModelFiles = Record<string, string>;
 let mockModels: { modelFiles: ModelFiles; setModelFiles: React.Dispatch<React.SetStateAction<ModelFiles>> };
 
 jest.mock("@/context", () => ({
-  useLLM: () => ({ ...mockModels, setModelKey: () => {} }),
+  useLLM: () => ({
+    ...mockModels, modelKey: mockActiveModel, projectorKey: "active:Q8",
+    setModelKey: mockSelectModel, setProjectorKey: mockSelectProjector, setProjectorFiles: mockRememberProjector,
+  }),
   useSystem: () => ({ colorScheme: {} }),
 }));
 jest.mock("@/models.json", () => [{
@@ -52,6 +59,7 @@ function Harness({ downloaded = false }: { downloaded?: boolean }) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockActiveModel = "active:Q8";
   mockUnlink.mockResolvedValue(undefined);
   mockQuery.mockResolvedValue(null);
   mockEnqueue.mockResolvedValue("42");
@@ -100,6 +108,8 @@ it("reuses a pending primary job without enqueuing a replacement", async () => {
   render(<Harness />);
   await waitFor(() => expect(mockImport).toHaveBeenCalledWith(key));
   expect(mockEnqueue).not.toHaveBeenCalled();
+  expect(mockSelectModel).not.toHaveBeenCalled();
+  expect(mockSelectProjector).not.toHaveBeenCalled();
 });
 
 it("does not recreate a job that disappeared between checking and reattaching", async () => {
@@ -108,4 +118,35 @@ it("does not recreate a job that disappeared between checking and reattaching", 
   await waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
   expect(mockEnqueue).not.toHaveBeenCalled();
   expect(mockImport).not.toHaveBeenCalled();
+});
+
+it("still selects a model after a manual download", async () => {
+  mockQuery.mockResolvedValueOnce(null).mockResolvedValueOnce({ state: "completed", bytes: 12, total: 12 });
+  jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  render(<Harness />);
+  fireEvent.press(screen.getByText("Скачать модели"));
+  fireEvent.press(screen.getByTestId("download"));
+
+  await waitFor(() => expect(mockSelectModel).toHaveBeenCalledWith(catalogKey));
+  expect(mockEnqueue).toHaveBeenCalledWith(key, "https://huggingface.co/example/model/resolve/main/q.gguf", "q.gguf");
+  expect(mockSelectProjector).toHaveBeenCalledWith(undefined);
+});
+
+it("registers the downloaded file without overwriting a selection made during the transfer", async () => {
+  mockQuery.mockResolvedValueOnce(null).mockResolvedValueOnce({ state: "completed", bytes: 12, total: 12 });
+  let finish!: (value: string) => void;
+  mockImport.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  const app = render(<Harness />);
+  fireEvent.press(screen.getByText("Скачать модели"));
+  fireEvent.press(screen.getByTestId("download"));
+  await waitFor(() => expect(mockImport).toHaveBeenCalledWith(key));
+
+  mockActiveModel = "new:Q5";
+  app.rerender(<Harness />);
+  await act(async () => finish(path));
+
+  expect(mockModels.modelFiles).toEqual({ [catalogKey]: path });
+  expect(mockSelectModel).not.toHaveBeenCalled();
+  expect(mockSelectProjector).not.toHaveBeenCalled();
 });
