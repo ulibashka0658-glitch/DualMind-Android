@@ -51,3 +51,16 @@ In Termux, run `python -B tools/local-dialogue/provider_loopback_probe.py` from 
 ### QA-only browser return (no sign-in)
 
 Run `python -B tools/local-dialogue/browser_return_probe.py` in Termux. In the separate QA app, choose **Тест возврата из браузера** in diagnostics, then press **Вернуться в DualMind QA** on the local page. Require the QA app to display `verified-return` with the same session ID as the fixture's `fixture-page-served`. Repeat once by closing the browser instead, expecting `not-returned`. This checks the Android browser/custom-scheme handoff only, not ChatGPT sign-in, token exchange, or its loopback callback.
+
+### Isolated Android emulator smoke test in CI
+
+An explicitly marked push (`[android-qa] [android-native-smoke]`) on public
+`maid-base` adds a bounded native test to the existing GitHub-hosted QA build.
+It requires an already accessible KVM device; it never elevates privileges or
+connects to a phone. It installs the signed x86_64 QA APK in a fresh emulator,
+opens QA settings and uses ADB reverse to a synthetic HTTP fixture on the
+runner. A pass requires both server-observed socket closures and the same
+session ID in the app's result. The ordinary APK job does not run this test.
+The QA artifact is uploaded first, so an unavailable emulator is distinguishable
+from a failed build. This covers native Android provider cancellation, not
+Samsung-specific behavior, browser return, sign-in or a real model API.

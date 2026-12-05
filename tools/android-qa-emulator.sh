@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Run only on an isolated public hosted runner, never against a connected phone.
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+  "${RUNNER_OS:-}" == Linux && "${GITHUB_REPOSITORY:-}" == ulibashka0658-glitch/DualMind-Android &&
+  "${GITHUB_REF:-}" == refs/heads/maid-base && "${DUALMIND_ANDROID_QA:-}" == 1 ]] || {
+  echo "This smoke test requires the isolated GitHub Android QA job" >&2; exit 2;
+}
+[[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || {
+  echo "No accessible /dev/kvm; no Android runtime check was performed" >&2; exit 2;
+}
+apk=${1:?x86_64 QA APK required}
+[[ -f "$apk" && "$apk" == */app-x86_64-release.apk ]]
+[[ -z "$(adb devices | awk 'NR > 1 && NF {print}')" ]] || {
+  echo "Refusing to use a runner with another ADB device" >&2; exit 2;
+}
+t=$(mktemp -d)
+export ANDROID_AVD_HOME="$t/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+pid=""
+cleanup() {
+  if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  rm -rf -- "$t"
+}
+trap cleanup EXIT
+image='system-images;android-35;google_apis;x86_64'
+sdkmanager emulator "$image"
+printf 'no\n' | avdmanager create avd --name dualmind-ci-smoke --package "$image"
+"$ANDROID_HOME/emulator/emulator" -avd dualmind-ci-smoke -port 5554 -accel on \
+  -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect >"$t/emulator.log" 2>&1 &
+pid=$!
+serial=emulator-5554
+ready=no
+for ((i=0;i<100;i++)); do
+  if ! kill -0 "$pid" 2>/dev/null; then tail -30 "$t/emulator.log"; exit 1; fi
+  if [[ "$(timeout 3 adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || :)" == 1 ]]; then
+    ready=yes
+    break
+  fi
+  sleep 2
+done
+[[ "$ready" == yes ]] || { tail -30 "$t/emulator.log"; echo "Android emulator did not boot"; exit 1; }
+adb -s "$serial" emu avd name | grep -Fxq dualmind-ci-smoke
+test "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+adb -s "$serial" install "$apk"
+adb -s "$serial" shell input keyevent 82
+adb -s "$serial" reverse tcp:18766 tcp:18766
+adb -s "$serial" shell am start -W -a android.intent.action.VIEW \
+  -d 'dualmind-qa://settings' -p com.danemadsen.maid.qa
+python -B tools/android_qa_emulator_smoke.py

@@ -65,3 +65,8 @@ jobs:
           name: ${{ env.DUALMIND_ANDROID_QA == '1' && 'maid-base-android-qa' || 'maid-base-test-apks' }}
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Smoke-test native provider cancellation on Android
+        if: github.event_name == 'push' && github.event.repository.private == false && env.DUALMIND_ANDROID_QA == '1' && contains(github.event.head_commit.message, '[android-native-smoke]')
+        timeout-minutes: 12
+        run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk
