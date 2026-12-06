@@ -19,3 +19,16 @@ The existing `createMinimalStatusSession` is an in-process handler. This note do
 First run synthetic integration checks with the transport's real framing: missing grant, wrong peer, expired/revoked grant, concurrent session creation, 161 bytes split across reads, malformed traffic consuming the rate budget, and a valid readiness exchange. Assert zero calls to the readiness reader on the rejected paths and verify the exact returned data fields on success. A synthetic exchange does not prove access to ChatGPT. Require a separately approved supported identity flow for any real exchange.
 
 Readiness has no durable job state and no side effects. Durable tasks, if introduced separately, need an atomic request journal and must not automatically repeat unresolved external actions after a crash.
+
+## Android QA acceptance for local consent
+
+Use the separately signed QA package `com.danemadsen.maid.qa` from the exact commit under review, not the normal `maid-base-test-apks` artifact. The APK workflow's QA path emits `maid-base-android-qa`; check the workflow conclusion, artifact head SHA and package verification step before using it. Do not install or open the app on a user's device without their authorization.
+
+In the QA app, open **Settings → Diagnostics and connection → Expand → Check local status permission**. Each case begins with a fresh prompt:
+
+1. Tap **Allow**. Expect exactly one result: “Synthetic status read. Access denied after close.”
+2. Tap **Cancel**, or dismiss the dialog with Android Back. No result or permission should remain. Reopen the check and confirm that a fresh prompt is required.
+3. Put the app in the background with the prompt open, return, then start a fresh check. A late confirmation from the previous prompt must not produce a result or interfere with the new prompt. Entering the background is not sufficient evidence by itself: check the resulting UI after a stale attempt.
+4. In the standard app, confirm that **Check local status permission** is absent and that the existing diagnostics controls still appear.
+
+Record the build version, package, commit and result for each case. Passing Jest, building an APK, and exercising the screen on Android are separate checks. This QA flow uses a synthetic peer and readiness value, never opens a listener, does not contact ChatGPT, and is not an authentication test.
