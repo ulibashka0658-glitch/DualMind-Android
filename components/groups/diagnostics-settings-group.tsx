@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { createControlDispatcher } from "@/utils/dualmind-control-dispatcher";
+import { createSingleUseStatusGrant } from "@/utils/dualmind-status-grant";
 import { redactDiagnostics } from "@/utils/dualmind-control-protocol";
 
 function performanceSummary(logs: ReturnType<typeof getLogs>) {
@@ -36,6 +37,8 @@ export default function DiagnosticsSettingsGroup() {
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const sharing = useRef(false);
+  const pendingStatusCheck = useRef<object | null>(null);
+  useEffect(() => () => { pendingStatusCheck.current = null; }, []);
   const llm = useLLM();
   const [slowCleanup, setSlowCleanup] = useState(false);
   useEffect(() => {
@@ -204,6 +207,47 @@ export default function DiagnosticsSettingsGroup() {
     }
   };
 
+  const runStatusGrantCheck = () => {
+    if (!browserCheckEnabled || sharing.current || pendingStatusCheck.current) return;
+    const pending = {};
+    pendingStatusCheck.current = pending;
+    const settle = (approved: boolean) => {
+      if (pendingStatusCheck.current !== pending) return;
+      pendingStatusCheck.current = null;
+      if (!approved) return;
+
+      // This peer and readiness value are synthetic. No network or app state is read.
+      const peer = {};
+      const grant = createSingleUseStatusGrant(peer, () => performance.now(), 1_000);
+      const session = grant.open(peer, () => true);
+      const frame = Uint8Array.from(
+        '{"version":1,"id":"qa-status-01","action":"status.read"}',
+        character => character.charCodeAt(0),
+      );
+      const result = session?.receive([frame]);
+      session?.close();
+      const afterClose = session?.receive([frame]);
+      const reopen = grant.open(peer, () => true);
+      const passed = result?.ok === true && result.data.ready === true &&
+        afterClose?.ok === false && afterClose.error === "access_denied" && reopen === null;
+      Alert.alert(
+        t("Локальная проверка доступа", "Local status access check"),
+        passed
+          ? t("Тестовый статус прочитан. После закрытия доступ отклонён.", "Synthetic status read. Access denied after close.")
+          : t("Проверка не пройдена.", "Check failed."),
+      );
+    };
+    Alert.alert(
+      t("Подтвердить локальный тест", "Confirm local test"),
+      t("Прочитать только тестовый статус? Сеть не используется.", "Read synthetic status only? No network is used."),
+      [
+        { text: t("Отмена", "Cancel"), style: "cancel", onPress: () => settle(false) },
+        { text: t("Разрешить", "Allow"), onPress: () => settle(true) },
+      ],
+      { cancelable: true, onDismiss: () => settle(false) },
+    );
+  };
+
   const selectRealModel = async (modelId: string) => {
     if (sharing.current || latestLLM.current.busy) return;
     sharing.current = true;
@@ -342,7 +386,10 @@ export default function DiagnosticsSettingsGroup() {
 
   return (
     <View style={styles.view}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 8 }}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => {
+        pendingStatusCheck.current = null;
+        setExpanded(value => !value);
+      }} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 8 }}>
         <Text style={styles.title}>{t("Диагностика и подключение", "Diagnostics and connection")}</Text>
         <Text style={styles.body}>{expanded ? t("Свернуть", "Collapse") : t("Развернуть", "Expand")}</Text>
       </Pressable>
@@ -380,6 +427,11 @@ export default function DiagnosticsSettingsGroup() {
           {browserCheckEnabled && (
             <Pressable accessibilityRole="button" disabled={busy} onPress={runBrowserCheck} style={styles.button}>
               <Text style={styles.buttonText}>{t("Тест возврата из браузера", "Test browser return")}</Text>
+            </Pressable>
+          )}
+          {browserCheckEnabled && (
+            <Pressable accessibilityRole="button" disabled={busy} onPress={runStatusGrantCheck} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Проверить локальное разрешение", "Check local status permission")}</Text>
             </Pressable>
           )}
           <Pressable accessibilityRole="button" disabled={busy} onPress={runConsentCheck} style={styles.button}>

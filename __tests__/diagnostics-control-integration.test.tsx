@@ -16,7 +16,8 @@ jest.mock("@/context/ui-language", () => ({
   useUiLanguage: () => ({ language: "en" }),
   translateUi: (_language: string, _ru: string, en: string) => en,
 }));
-jest.mock("expo-application", () => ({}));
+let mockApplicationId: string | undefined;
+jest.mock("expo-application", () => ({ get applicationId() { return mockApplicationId; } }));
 jest.mock("expo-clipboard", () => ({ setStringAsync: jest.fn() }));
 jest.mock("expo-device", () => ({}));
 jest.mock("expo-network", () => ({ getNetworkStateAsync: jest.fn() }));
@@ -26,7 +27,7 @@ jest.mock("@/utilities/logger", () => ({
   subscribeLogs: () => () => {},
 }));
 
-afterEach(() => { jest.restoreAllMocks(); mockSetModel.mockClear(); mockStop.mockClear(); mockBusy = false; mockModelKey = "actual-model"; });
+afterEach(() => { jest.restoreAllMocks(); mockSetModel.mockClear(); mockStop.mockClear(); mockBusy = false; mockModelKey = "actual-model"; mockApplicationId = undefined; });
 
 test.each(["allow", "cancel", "dismiss"] as const)("consent UI: %s", async choice => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -139,4 +140,34 @@ test.each(["copied", "refused", "rejected"] as const)("copy diagnostic result: %
   expect(clipboard).toHaveBeenCalledWith(message);
   expect(share).not.toHaveBeenCalled();
   expect(alert.mock.calls[1][0]).toBe(outcome === "copied" ? "Copied" : "Error");
+});
+
+test("local status permission check is unavailable in the standard package", () => {
+  mockApplicationId = "com.danemadsen.maid";
+  const screen = render(<DiagnosticsSettingsGroup />);
+  fireEvent.press(screen.getByText("Expand"));
+  expect(screen.queryByText("Check local status permission")).toBeNull();
+});
+
+test.each(["allow", "cancel", "dismiss", "unmount", "collapse"] as const)("QA status permission: %s", async choice => {
+  mockApplicationId = "com.danemadsen.maid.qa";
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  const screen = render(<DiagnosticsSettingsGroup />);
+  fireEvent.press(screen.getByText("Expand"));
+  fireEvent.press(screen.getByText("Check local status permission"));
+  expect(alert).toHaveBeenCalledTimes(1);
+  const [, , buttons, options] = alert.mock.calls[0];
+  const allow = buttons?.find(b => b.text === "Allow")?.onPress;
+  await act(async () => {
+    if (choice === "cancel") buttons?.find(b => b.text === "Cancel")?.onPress?.();
+    if (choice === "dismiss") options?.onDismiss?.();
+    if (choice === "unmount") screen.unmount();
+    if (choice === "collapse") fireEvent.press(screen.getByText("Collapse"));
+    allow?.(); // only a current, unsettled confirmation can run the test
+    allow?.(); // duplicate Android callback cannot issue a second grant
+  });
+  expect(alert).toHaveBeenCalledTimes(choice === "allow" ? 2 : 1);
+  if (choice === "allow") expect(alert.mock.calls[1][1]).toBe("Synthetic status read. Access denied after close.");
+  expect(mockSetModel).not.toHaveBeenCalled();
+  expect(mockStop).not.toHaveBeenCalled();
 });
