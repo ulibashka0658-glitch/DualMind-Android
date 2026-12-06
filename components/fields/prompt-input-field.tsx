@@ -1,10 +1,9 @@
 import { useSystem } from "@/context";
-import { Dispatch, SetStateAction } from "react";
 import { StyleSheet, TextInput } from "react-native";
 
 interface PromptInputFieldProps {
   promptText: string; 
-  setPromptText: Dispatch<SetStateAction<string>>;
+  setPromptText: (text: string) => void;
 };
 
 function PromptInputField({ promptText, setPromptText }: PromptInputFieldProps) {

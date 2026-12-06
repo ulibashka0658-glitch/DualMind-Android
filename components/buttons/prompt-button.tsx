@@ -3,6 +3,7 @@ import { MaterialIconButton } from "@/components/buttons/icon-button";
 import { useChat, useLLM, useSystem } from "@/context";
 import getMetadata from "@/utilities/metadata";
 import { createDictationSubmission } from "@/utilities/dictation-submission";
+import type { SpeechDraftAction } from "@/utilities/speech-draft";
 import { randomUUID } from "expo-crypto";
 import { ImagePickerAsset } from "expo-image-picker";
 import { ExpoSpeechRecognitionModule } from "expo-speech-recognition";
@@ -12,20 +13,19 @@ import { Text, View } from "react-native";
 
 interface PromptButtonProps {
   promptText: string; 
-  setPromptText: Dispatch<SetStateAction<string>>;
+  dispatchDraft: Dispatch<SpeechDraftAction>;
   images: Array<ImagePickerAsset>;
   setImages: Dispatch<SetStateAction<Array<ImagePickerAsset>>>;
 };
 
-function PromptButton({ promptText, setPromptText, images, setImages }: PromptButtonProps) {
+function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptButtonProps) {
   const { mappings, setMappings, root, setRoot } = useChat();
   const { colorScheme, systemPrompt } = useSystem();
   const LLM = useLLM();
 
   const [dictating, setDictating] = useState(false);
   const [startingDictation, setStartingDictation] = useState(false);
-  const transcriptRef = useRef("");
-  const activeRecording = useRef(false);
+  const starting = useRef(false);
   const submission = useRef(createDictationSubmission()).current;
 
   const prompt = () => {
@@ -53,7 +53,7 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
 
     const id = randomUUID();
     next = addNode<string>(next, id, "user", promptText, root || parent, parent, undefined, getMetadata());
-    setPromptText("");
+    dispatchDraft({ type: "edit", text: "" });
 
     if (images.length > 0) {
       const filePaths: Array<string> = [];
@@ -106,7 +106,8 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
 
   const dictate = async () => {
     setStartingDictation(true);
-    transcriptRef.current = "";
+    starting.current = true;
+    dispatchDraft({ type: "begin" });
     try {
       let granted = false;
       const perms = await ExpoSpeechRecognitionModule.getPermissionsAsync();
@@ -119,17 +120,23 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
       }
       else {
         console.warn("Microphone permission denied and cannot ask again.");
+        starting.current = false;
+        dispatchDraft({ type: "end" });
         setStartingDictation(false);
         return;
       }
 
       if (!granted) {
         console.warn("Microphone permission denied.");
+        starting.current = false;
+        dispatchDraft({ type: "end" });
         setStartingDictation(false);
         return;
       }
     } catch (error) {
       console.error("Error requesting microphone permission:", error);
+      starting.current = false;
+      dispatchDraft({ type: "end" });
       setStartingDictation(false);
       return;
     }
@@ -147,16 +154,19 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
       });
     } catch (error) {
       console.error("Error starting speech recognition:", error);
+      starting.current = false;
+      dispatchDraft({ type: "end" });
       setStartingDictation(false);
     }
   };
 
   const stopDictation = () => {
+    starting.current = false;
+    dispatchDraft({ type: "end" });
     try {
       ExpoSpeechRecognitionModule.stop();
     } catch (error) {
       // A bridge error must not strand the recording UI or consume Send.
-      activeRecording.current = false;
       setDictating(false);
       setStartingDictation(false);
       console.warn("Unable to stop speech recognition:", error);
@@ -170,39 +180,34 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
 
   useEffect(() => {
     const startListener = ExpoSpeechRecognitionModule.addListener("start", () => {
+      if (!starting.current) return;
+      starting.current = false;
       submission.reset();
-      activeRecording.current = true;
+      dispatchDraft({ type: "start" });
       setDictating(true);
       setStartingDictation(false);
     });
 
     const endListener = ExpoSpeechRecognitionModule.addListener("end", () => {
-      activeRecording.current = false;
+      starting.current = false;
+      dispatchDraft({ type: "end" });
       setDictating(false);
       setStartingDictation(false);
     });
 
     const resultListener = ExpoSpeechRecognitionModule.addListener("result", (event) => {
-      if (!activeRecording.current || !submission.acceptsResults()) return;
+      if (!submission.acceptsResults()) return;
       const transcript = event.results?.[0]?.transcript ?? "";
       if (!transcript.trim()) return;
-      // Interim results replace the current hypothesis rather than duplicating words.
-      setPromptText(prev => {
-        if (!submission.acceptsResults()) return prev;
-        const previousHypothesis = transcriptRef.current;
-        const base = previousHypothesis && prev.endsWith(previousHypothesis)
-          ? prev.slice(0, -previousHypothesis.length) : prev;
-        const glue = base.trim().length > 0 && !base.endsWith(" ") ? " " : "";
-        transcriptRef.current = transcript;
-        return base + glue + transcript;
-      });
+      dispatchDraft({ type: "segment", transcript, isFinal: event.isFinal === true });
       // Do not stop or submit automatically. The user controls both actions.
     });
 
     // If the lib supports it, this is worth having:
     const errorListener = ExpoSpeechRecognitionModule.addListener?.("error" as any, (event: any) => {
       console.error("Speech recognition error:", event);
-      activeRecording.current = false;
+      starting.current = false;
+      dispatchDraft({ type: "end" });
       setDictating(false);
       setStartingDictation(false);
     });
@@ -213,7 +218,7 @@ function PromptButton({ promptText, setPromptText, images, setImages }: PromptBu
       resultListener.remove();
       errorListener?.remove?.();
     };
-  }, [setPromptText, submission]);
+  }, [dispatchDraft, submission]);
 
   if (dictating) {
     return (

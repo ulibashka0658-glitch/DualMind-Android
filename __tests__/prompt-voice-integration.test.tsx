@@ -1,5 +1,6 @@
-import React, { useState } from "react";
-import { Text } from "react-native";
+import React, { useReducer } from "react";
+import { initialSpeechDraft, reduceSpeechDraft } from "../utilities/speech-draft";
+import { Text, TextInput } from "react-native";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { ExpoSpeechRecognitionModule } from "expo-speech-recognition";
 import PromptButton from "../components/buttons/prompt-button";
@@ -22,7 +23,7 @@ jest.mock("@/components/buttons/icon-button", () => ({
 jest.mock("expo-crypto", () => ({ randomUUID: () => "voice-test-" + ++mockId }));
 jest.mock("@/utilities/metadata", () => ({ __esModule: true, default: () => ({}) }));
 
-type Callback = (event?: { results: { transcript: string }[] }) => void;
+type Callback = (event?: { results: { transcript: string }[]; isFinal?: boolean }) => void;
 const callbacks = new Map<string, Callback>();
 const recognizer = ExpoSpeechRecognitionModule as unknown as {
   start: jest.Mock; stop: jest.Mock; abort: jest.Mock; addListener: jest.Mock;
@@ -38,15 +39,16 @@ beforeEach(() => {
 });
 
 function Harness() {
-  const [draft, setDraft] = useState("");
+  const [{ text: draft }, dispatchDraft] = useReducer(reduceSpeechDraft, initialSpeechDraft);
   return <>
     <Text testID="test-draft">{draft}</Text>
-    <PromptButton promptText={draft} setPromptText={setDraft} images={[]} setImages={() => {}} />
+    <TextInput testID="test-manual" onChangeText={text => dispatchDraft({ type: "edit", text })} />
+    <PromptButton promptText={draft} dispatchDraft={dispatchDraft} images={[]} setImages={() => {}} />
   </>;
 }
 
-function emit(event: string, text?: string) {
-  act(() => callbacks.get(event)?.(text === undefined ? undefined : { results: [{ transcript: text }] }));
+function emit(event: string, text?: string, isFinal = false) {
+  act(() => callbacks.get(event)?.(text === undefined ? undefined : { results: [{ transcript: text }], isFinal }));
 }
 
 test("Russian dictation updates the draft, and only a manual press sends it", async () => {
@@ -125,4 +127,41 @@ test("a synchronous stop failure does not consume a manual send", async () => {
   } finally {
     warn.mockRestore();
   }
+});
+
+test("final segments accumulate, repeated words survive, and Send stays manual", async () => {
+  const screen = render(<Harness />);
+  fireEvent.press(screen.getByTestId("dictate-button"));
+  await waitFor(() => expect(recognizer.start).toHaveBeenCalledTimes(1));
+  emit("start");
+  emit("result", "Пр");
+  emit("result", "Привет", true);
+  emit("result", "Привет", true);
+  expect(screen.getByTestId("test-draft")).toHaveTextContent("Привет Привет");
+  expect(mockPrompt).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByTestId("send-dictated-button"));
+  expect(mockPrompt).toHaveBeenCalledTimes(1);
+});
+
+test("manual edits freeze the old hypothesis and stop ignores a late segment", async () => {
+  const screen = render(<Harness />);
+  fireEvent.press(screen.getByTestId("dictate-button"));
+  await waitFor(() => expect(recognizer.start).toHaveBeenCalledTimes(1));
+  emit("start");
+  emit("result", "Старая");
+  fireEvent.changeText(screen.getByTestId("test-manual"), "Моя фраза");
+  emit("result", "Дальше");
+  fireEvent.press(screen.getByTestId("stop-dictate-button"));
+  emit("result", "Слишком поздно", true);
+  emit("end");
+  expect(screen.getByTestId("test-draft")).toHaveTextContent("Моя фраза Дальше");
+  expect(mockPrompt).not.toHaveBeenCalled();
+});
+
+test("replaying a final update on the same input is pure", () => {
+  const input = { text: "Привет как", hypothesis: "как", phase: "recording" } as const;
+  const action = { type: "segment", transcript: "как дела", isFinal: true } as const;
+  expect(reduceSpeechDraft(input, action)).toEqual(reduceSpeechDraft(input, action));
+  expect(reduceSpeechDraft(input, action).text).toBe("Привет как дела");
+  expect(input.hypothesis).toBe("как");
 });

@@ -1,6 +1,7 @@
 import { useSystem } from "@/context";
 import { ImagePickerAsset } from "expo-image-picker";
-import { useMemo, useState } from "react";
+import { useMemo, useReducer, useState } from "react";
+import { initialSpeechDraft, reduceSpeechDraft } from "@/utilities/speech-draft";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import PromptButton from "../buttons/prompt-button";
 import PromptImageButton from "../buttons/prompt-image-button";
@@ -10,7 +11,7 @@ import PromptImagesView from "../views/prompt-images-view";
 function PromptInputGroup() {
   const { colorScheme } = useSystem();
 
-  const [promptText, setPromptText] = useState<string>("");
+  const [{ text: promptText }, dispatchDraft] = useReducer(reduceSpeechDraft, initialSpeechDraft);
   const [images, setImages] = useState<Array<ImagePickerAsset>>([]);
 
   const styles = useMemo(
@@ -46,7 +47,7 @@ function PromptInputGroup() {
       {promptText.length > 0 && (
         <TouchableOpacity
           testID="clear-prompt-button"
-          onPress={() => setPromptText("")}
+          onPress={() => dispatchDraft({ type: "edit", text: "" })}
         >
           <Text 
             style={styles.clearButtonText}
@@ -67,11 +68,11 @@ function PromptInputGroup() {
         />
         <PromptInputField 
           promptText={promptText} 
-          setPromptText={setPromptText} 
+          setPromptText={text => dispatchDraft({ type: "edit", text })} 
         />
         <PromptButton 
           promptText={promptText} 
-          setPromptText={setPromptText} 
+          dispatchDraft={dispatchDraft} 
           images={images} 
           setImages={setImages} 
         />
