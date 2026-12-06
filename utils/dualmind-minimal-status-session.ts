@@ -9,16 +9,33 @@ const MAX_FRAME_LENGTH = 160;
 
 type StatusReply =
   | { id: string; ok: true; data: { protocolVersion: 1; ready: boolean } }
-  | { id: string | null; ok: false; error: "invalid_request" | "duplicate_request" | "session_limit" | "status_unavailable" };
+  | { id: string | null; ok: false; error: "invalid_request" | "duplicate_request" | "session_limit" | "status_unavailable" | "frame_busy" };
 
 export function createMinimalStatusSession(readReady: () => boolean) {
+  const receive = createLazyMinimalStatusSession(readReady);
+  return (frame: unknown): StatusReply => receive(() => frame);
+}
+
+/** Reserve the attempt before asking the local adapter to read a frame. */
+export function createLazyMinimalStatusSession(readReady: () => boolean) {
   const claimed = new Set<string>();
   let attempts = 0;
+  let readingFrame = false;
   const invalid = (): StatusReply => ({ id: null, ok: false, error: "invalid_request" });
 
-  return (frame: unknown): StatusReply => {
+  return (readFrame: () => unknown): StatusReply => {
     if (attempts >= MINIMAL_STATUS_ATTEMPT_LIMIT) return { id: null, ok: false, error: "session_limit" };
     attempts += 1;
+    if (readingFrame) return { id: null, ok: false, error: "frame_busy" };
+    let frame: unknown;
+    readingFrame = true;
+    try {
+      frame = readFrame();
+    } catch {
+      return invalid();
+    } finally {
+      readingFrame = false;
+    }
     if (typeof frame !== "string" || frame.length > MAX_FRAME_LENGTH) return invalid();
 
     // Require one canonical ASCII frame: fixed keys/order, no whitespace or escape variants.

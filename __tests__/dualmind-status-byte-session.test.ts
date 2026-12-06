@@ -49,4 +49,30 @@ describe("local status byte framing", () => {
     expect(session([frame])).toMatchObject({ error: "session_limit" });
     expect(read).not.toHaveBeenCalled();
   });
+  it("does not obtain or advance an iterator after exhausting attempts", () => {
+    const read = jest.fn(() => true);
+    const session = createStatusByteSession(read);
+    for (let i = 0; i < MINIMAL_STATUS_ATTEMPT_LIMIT; i++) session([]);
+    const next = jest.fn(() => ({ done: true as const, value: undefined }));
+    const iterator = jest.fn(() => ({ next }));
+    expect(session({ [Symbol.iterator]: iterator })).toMatchObject({ error: "session_limit" });
+    expect(iterator).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("rejects reentry during iteration without reading nested chunks", () => {
+    const read = jest.fn(() => true);
+    const session = createStatusByteSession(read);
+    const iterator = jest.fn(() => [frame][Symbol.iterator]());
+    function* outer() {
+      expect(session({ [Symbol.iterator]: iterator })).toMatchObject({ error: "frame_busy" });
+      yield frame;
+    }
+    expect(session(outer())).toMatchObject({ ok: true });
+    expect(iterator).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(1);
+    for (let i = 2; i < MINIMAL_STATUS_ATTEMPT_LIMIT; i++) expect(session([])).toMatchObject({ error: "invalid_request" });
+    expect(session([frame])).toMatchObject({ error: "session_limit" });
+  });
 });

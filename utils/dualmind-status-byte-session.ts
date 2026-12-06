@@ -1,4 +1,4 @@
-import { createMinimalStatusSession } from "./dualmind-minimal-status-session";
+import { createLazyMinimalStatusSession } from "./dualmind-minimal-status-session";
 
 export const MAX_STATUS_FRAME_BYTES = 160;
 
@@ -7,25 +7,19 @@ export const MAX_STATUS_FRAME_BYTES = 160;
  * Not authentication, a rate limiter, or a socket API. No caller receives a session grant here.
  */
 export function createStatusByteSession(readReady: () => boolean) {
-  const receive = createMinimalStatusSession(readReady);
-  return (chunks: Iterable<Uint8Array>): ReturnType<typeof receive> => {
+  const receive = createLazyMinimalStatusSession(readReady);
+  return (chunks: Iterable<Uint8Array>): ReturnType<typeof receive> => receive(() => {
     const bytes = new Uint8Array(MAX_STATUS_FRAME_BYTES);
     let used = 0;
-    try {
-      for (const chunk of chunks) {
-        if (!(chunk instanceof Uint8Array) || chunk.length === 0 || chunk.length > bytes.length - used) {
-          throw new Error("invalid_chunk");
-        }
-        bytes.set(chunk, used);
-        used += chunk.length;
-      }
-    } catch {
-      return receive(null);
+    for (const chunk of chunks) {
+      if (!(chunk instanceof Uint8Array) || chunk.length === 0 || chunk.length > bytes.length - used) return null;
+      bytes.set(chunk, used);
+      used += chunk.length;
     }
-    if (used === 0) return receive(null);
+    if (used === 0) return null;
     for (let i = 0; i < used; i++) {
-      if (bytes[i] > 127) return receive(null);
+      if (bytes[i] > 127) return null;
     }
-    return receive(String.fromCharCode(...bytes.subarray(0, used)));
-  };
+    return String.fromCharCode(...bytes.subarray(0, used));
+  });
 }
