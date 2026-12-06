@@ -6,8 +6,8 @@ import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import * as Network from "expo-network";
 import { getLogs, subscribeLogs } from "@/utilities/logger";
-import { useEffect, useRef, useState } from "react";
-import { Alert, Pressable, Share, StyleSheet, Text, View } from "react-native";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Alert, AppState, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { createControlDispatcher } from "@/utils/dualmind-control-dispatcher";
 import { createSingleUseStatusGrant } from "@/utils/dualmind-status-grant";
@@ -38,7 +38,17 @@ export default function DiagnosticsSettingsGroup() {
   const [expanded, setExpanded] = useState(false);
   const sharing = useRef(false);
   const pendingStatusCheck = useRef<object | null>(null);
-  useEffect(() => () => { pendingStatusCheck.current = null; }, []);
+  const browserCheckEnabled = Application.applicationId === "com.danemadsen.maid.qa";
+  useLayoutEffect(() => {
+    if (!browserCheckEnabled) return;
+    const subscription = AppState.addEventListener("change", state => {
+      if (state !== "active") pendingStatusCheck.current = null;
+    });
+    return () => {
+      pendingStatusCheck.current = null;
+      subscription.remove();
+    };
+  }, [browserCheckEnabled]);
   const llm = useLLM();
   const [slowCleanup, setSlowCleanup] = useState(false);
   useEffect(() => {
@@ -154,7 +164,6 @@ export default function DiagnosticsSettingsGroup() {
     }
   };
 
-  const browserCheckEnabled = Application.applicationId === "com.danemadsen.maid.qa";
   const runBrowserCheck = async () => {
     if (!browserCheckEnabled || sharing.current) return;
     sharing.current = true;
@@ -208,7 +217,8 @@ export default function DiagnosticsSettingsGroup() {
   };
 
   const runStatusGrantCheck = () => {
-    if (!browserCheckEnabled || sharing.current || pendingStatusCheck.current) return;
+    if (!browserCheckEnabled || sharing.current || pendingStatusCheck.current ||
+        AppState.currentState === "background" || AppState.currentState === "inactive") return;
     const pending = {};
     pendingStatusCheck.current = pending;
     const settle = (approved: boolean) => {
@@ -237,15 +247,20 @@ export default function DiagnosticsSettingsGroup() {
           : t("Проверка не пройдена.", "Check failed."),
       );
     };
-    Alert.alert(
-      t("Подтвердить локальный тест", "Confirm local test"),
-      t("Прочитать только тестовый статус? Сеть не используется.", "Read synthetic status only? No network is used."),
-      [
-        { text: t("Отмена", "Cancel"), style: "cancel", onPress: () => settle(false) },
-        { text: t("Разрешить", "Allow"), onPress: () => settle(true) },
-      ],
-      { cancelable: true, onDismiss: () => settle(false) },
-    );
+    try {
+      Alert.alert(
+        t("Подтвердить локальный тест", "Confirm local test"),
+        t("Прочитать только тестовый статус? Сеть не используется.", "Read synthetic status only? No network is used."),
+        [
+          { text: t("Отмена", "Cancel"), style: "cancel", onPress: () => settle(false) },
+          { text: t("Разрешить", "Allow"), onPress: () => settle(true) },
+        ],
+        { cancelable: true, onDismiss: () => settle(false) },
+      );
+    } catch {
+      // If the dialog cannot open, the callback must no longer authorize this check.
+      settle(false);
+    }
   };
 
   const selectRealModel = async (modelId: string) => {

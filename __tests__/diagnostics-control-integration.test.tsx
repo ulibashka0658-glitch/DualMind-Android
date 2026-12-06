@@ -1,5 +1,5 @@
 import React from "react";
-import { Alert, Share } from "react-native";
+import { Alert, AppState, Share, type AppStateStatus } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import DiagnosticsSettingsGroup from "../components/groups/diagnostics-settings-group";
@@ -158,10 +158,10 @@ test.each(["allow", "cancel", "dismiss", "unmount", "collapse"] as const)("QA st
   expect(alert).toHaveBeenCalledTimes(1);
   const [, , buttons, options] = alert.mock.calls[0];
   const allow = buttons?.find(b => b.text === "Allow")?.onPress;
+  if (choice === "unmount") screen.unmount();
   await act(async () => {
     if (choice === "cancel") buttons?.find(b => b.text === "Cancel")?.onPress?.();
     if (choice === "dismiss") options?.onDismiss?.();
-    if (choice === "unmount") screen.unmount();
     if (choice === "collapse") fireEvent.press(screen.getByText("Collapse"));
     allow?.(); // only a current, unsettled confirmation can run the test
     allow?.(); // duplicate Android callback cannot issue a second grant
@@ -170,4 +170,39 @@ test.each(["allow", "cancel", "dismiss", "unmount", "collapse"] as const)("QA st
   if (choice === "allow") expect(alert.mock.calls[1][1]).toBe("Synthetic status read. Access denied after close.");
   expect(mockSetModel).not.toHaveBeenCalled();
   expect(mockStop).not.toHaveBeenCalled();
+});
+
+test("QA status confirmation is canceled when the app leaves the foreground", () => {
+  mockApplicationId = "com.danemadsen.maid.qa";
+  let stateChange: ((state: AppStateStatus) => void) | undefined;
+  jest.spyOn(AppState, "addEventListener").mockImplementation((_type, listener) => {
+    stateChange = listener;
+    return { remove: jest.fn() };
+  });
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  const screen = render(<DiagnosticsSettingsGroup />);
+  fireEvent.press(screen.getByText("Expand"));
+  fireEvent.press(screen.getByText("Check local status permission"));
+  expect(stateChange).toBeDefined();
+  stateChange?.("background");
+  alert.mock.calls[0][2]?.find(b => b.text === "Allow")?.onPress?.();
+  expect(alert).toHaveBeenCalledTimes(1);
+});
+
+test("a dialog failure releases the QA check and a stale callback cannot cancel a newer one", () => {
+  mockApplicationId = "com.danemadsen.maid.qa";
+  const alert = jest.spyOn(Alert, "alert")
+    .mockImplementationOnce(() => { throw new Error("synthetic dialog failure"); })
+    .mockImplementation(() => {});
+  const screen = render(<DiagnosticsSettingsGroup />);
+  fireEvent.press(screen.getByText("Expand"));
+  const button = screen.getByText("Check local status permission");
+  fireEvent.press(button);
+  fireEvent.press(button);
+  expect(alert).toHaveBeenCalledTimes(2);
+  alert.mock.calls[0][2]?.find(b => b.text === "Allow")?.onPress?.();
+  alert.mock.calls[0][3]?.onDismiss?.();
+  expect(alert).toHaveBeenCalledTimes(2);
+  alert.mock.calls[1][2]?.find(b => b.text === "Allow")?.onPress?.();
+  expect(alert.mock.calls[2][1]).toBe("Synthetic status read. Access denied after close.");
 });
