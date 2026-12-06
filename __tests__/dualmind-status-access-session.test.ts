@@ -51,7 +51,26 @@ describe("local status access gate", () => {
       yield frame;
     }
     expect(session(chunks())).toEqual({ id: "status-01", ok: true, data: { protocolVersion: 1, ready: true } });
-    expect(grant).toHaveBeenCalledTimes(2);
+    expect(grant).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+  it("discards readiness and omits the ID when the reader revokes access", () => {
+    let granted = true;
+    const read = jest.fn(() => {
+      granted = false;
+      return true;
+    });
+    const session = createStatusAccessSession(() => granted, read);
+    expect(session([frame])).toEqual(denied);
+    expect(session([frame])).toEqual(denied);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits a successful result if the final grant check throws", () => {
+    const grant = jest.fn().mockReturnValueOnce(true).mockReturnValueOnce(true)
+      .mockImplementation(() => { throw new Error("synthetic-policy-detail"); });
+    const read = jest.fn(() => true);
+    expect(createStatusAccessSession(grant, read)([frame])).toEqual(denied);
     expect(read).toHaveBeenCalledTimes(1);
   });
 });

@@ -31,7 +31,8 @@ export function createStatusAccessSession(isGranted: () => boolean, readReady: (
     try {
       if (!permitted()) return denied();
       const result = receive(chunks);
-      return deniedDuringRead ? denied() : result;
+      // The readiness reader can revoke a grant before it returns. Do not expose the ID in that case.
+      return deniedDuringRead || !permitted() ? denied() : result;
     } finally {
       active = false;
     }
