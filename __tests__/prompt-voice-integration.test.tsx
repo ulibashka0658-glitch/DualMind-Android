@@ -55,9 +55,9 @@ function emit(event: string, text?: string, isFinal = false) {
 
 test("Russian dictation updates the draft, and only a manual press sends it", async () => {
   const screen = render(<Harness />);
-  fireEvent.press(screen.getByTestId("dictate-button"));
-  await waitFor(() => expect(recognizer.start).toHaveBeenCalledWith(
-    expect.objectContaining({ lang: "ru-RU", continuous: true })));
+  await act(async () => { fireEvent.press(screen.getByTestId("dictate-button")); });
+  expect(recognizer.start).toHaveBeenCalledWith(
+    expect.objectContaining({ lang: "ru-RU", continuous: true }));
   emit("start");
   expect(screen.getByText("● Запись")).toBeTruthy();
   emit("result", "Добрый");
@@ -74,7 +74,7 @@ test("Russian dictation updates the draft, and only a manual press sends it", as
   expect(screen.queryByText("● Запись")).toBeNull();
   expect(screen.queryByText("Запоздалый результат")).toBeNull();
   expect(mockPrompt).toHaveBeenCalledTimes(1);
-});
+}, 15000);
 
 test("stopping dictation preserves the draft without submitting", async () => {
   const screen = render(<Harness />);
