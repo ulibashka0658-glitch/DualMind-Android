@@ -37,6 +37,9 @@ jobs:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.1.12297006'
       - name: Install dependencies
         run: yarn install --frozen-lockfile --non-interactive
+      - name: Apply pinned Android voice bridge prototype
+        if: env.DUALMIND_ANDROID_QA == '1'
+        run: bash tools/apply-android-voice-qa.sh
       - name: Generate Android project
         run: CI=1 yarn prebuild --no-install
       - name: Build standalone test APK

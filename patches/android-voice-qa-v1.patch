@@ -1,0 +1,372 @@
+--- a/android/src/main/java/expo/modules/speechrecognition/ExpoSpeechService.kt
++++ b/android/src/main/java/expo/modules/speechrecognition/ExpoSpeechService.kt
+@@ -45,8 +45,31 @@
+ 
+ class ExpoSpeechService(
+     private val reactContext: Context,
+-    private var sendEvent: (name: String, body: Map<String, Any?>?) -> Unit,
+-) : RecognitionListener {
++    private var emitLegacy: (name: String, body: Map<String, Any?>?) -> Unit,
++) {
++    private data class Owner(val id: String?)
++    private var owner: Owner? = null
++    private val scopedId = Regex("[A-Za-z0-9_-]{16,64}")
++
++    private fun emitScoped(id: String, kind: String, body: Map<String, Any?>? = null) {
++        emitLegacy("dualmindSpeechV1", mapOf("version" to 1, "id" to id, "kind" to kind, "detail" to (body ?: emptyMap<String, Any?>())))
++    }
++
++    private fun sendEvent(name: String, body: Map<String, Any?>?, recipient: Owner? = owner) {
++        val id = recipient?.id
++        if (id == null) {
++            emitLegacy(name, body)
++            return
++        }
++        when (name) {
++            "start" -> emitScoped(id, "started")
++            "result" -> emitScoped(id, "result", body)
++            "end" -> emitScoped(id, "closed", body)
++            "error" -> emitScoped(id, "fault", mapOf("error" to body?.get("error"), "code" to body?.get("code")))
++        }
++    }
++    private var disposed = false
++    private var cleanupFailed = false
+     private var speech: SpeechRecognizer? = null
+     private val mainHandler = Handler(Looper.getMainLooper())
+ 
+@@ -63,6 +86,7 @@
+     private var lastDetectedLanguage: String? = null
+     private var lastLanguageConfidence: Float? = null
+ 
++    @Volatile
+     var recognitionState = RecognitionState.INACTIVE
+ 
+     companion object {
+@@ -86,7 +110,7 @@
+     }
+ 
+     private fun log(message: String) {
+-        Log.d("ExpoSpeechService", message)
++        if (owner?.id == null) Log.d("ExpoSpeechService", message)
+     }
+ 
+     private fun createSpeechRecognizer(options: SpeechRecognitionOptions): SpeechRecognizer? {
+@@ -113,17 +137,33 @@
+     }
+ 
+     /** Starts speech recognition */
+-    fun start(options: SpeechRecognitionOptions) {
+-        this.options = options
++    fun start(options: SpeechRecognitionOptions) = begin(options, null) { true }
++
++    fun startScoped(options: SpeechRecognitionOptions, id: String, hasPermission: () -> Boolean) {
++        require(scopedId.matches(id)) { "Invalid speech session ID" }
++        begin(options, id, hasPermission)
++    }
++
++    private fun begin(options: SpeechRecognitionOptions, id: String?, hasPermission: () -> Boolean) {
+         mainHandler.post {
++            if (disposed) return@post
++            if (cleanupFailed) {
++                if (id != null) emitScoped(id, "rejected", mapOf("reason" to "reset-required"))
++                return@post
++            }
++            if (owner != null) {
++                if (id != null && id != owner?.id) emitScoped(id, "rejected", mapOf("reason" to "busy"))
++                return@post
++            }
++            if (!runCatching(hasPermission).getOrDefault(false)) {
++                if (id != null) emitScoped(id, "rejected", mapOf("reason" to "permission"))
++                return@post
++            }
++            val session = Owner(id)
++            owner = session
++            if (id != null) emitScoped(id, "accepted")
++            this.options = options
+             log("Start recognition.")
+-
+-            // Destroy any previous SpeechRecognizer / audio recorder
+-            speech?.destroy()
+-            audioRecorder?.stop()
+-            audioRecorder = null
+-            delayedFileStreamer?.close()
+-            delayedFileStreamer = null
+             lastDetectedLanguage = null
+             lastLanguageConfidence = null
+             recognitionState = RecognitionState.STARTING
+@@ -132,12 +172,13 @@
+             try {
+                 val intent = createSpeechIntent(options)
+                 speech = createSpeechRecognizer(options)
++                if (id != null && speech == null) throw IllegalStateException("Recognizer unavailable")
+ 
+                 // Start the audio recorder
+                 audioRecorder?.start()
+ 
+                 // Start listening
+-                speech?.setRecognitionListener(this)
++                speech?.setRecognitionListener(SessionListener(session))
+                 speech?.startListening(intent)
+ 
+                 delayedFileStreamer?.startStreaming()
+@@ -155,7 +196,7 @@
+                         e.message != null -> e.message
+                         else -> "Unknown error"
+                     }
+-                e.printStackTrace()
++                if (id == null) e.printStackTrace()
+                 log("Failed to create Speech Recognizer with error: $errorMessage")
+                 sendEvent("error", mapOf("error" to "audio-capture", "message" to errorMessage, "code" to -1))
+                 teardownAndEnd()
+@@ -166,7 +207,7 @@
+     /**
+      * Stops the audio recorder and sends the recorded audio file path to the app.
+      */
+-    private fun stopRecording() {
++    private fun stopRecording(recipient: Owner) {
+         audioRecorder?.stop()
+         if (audioRecorder?.outputFile != null) {
+             val uri = audioRecorder?.outputFile?.absolutePath?.let { "file://$it" }
+@@ -175,6 +216,7 @@
+                 mapOf(
+                     "uri" to uri,
+                 ),
++                recipient,
+             )
+         } else {
+             sendEvent(
+@@ -182,6 +224,7 @@
+                 mapOf(
+                     "uri" to null,
+                 ),
++                recipient,
+             )
+         }
+         audioRecorder = null
+@@ -191,8 +234,12 @@
+      * Stops the speech recognizer.
+      * Attempts to emit a final result if the speech recognizer is still running.
+      */
+-    fun stop() {
++    fun stop() = stopScoped(null)
++
++    fun stopScoped(id: String?) {
+         mainHandler.post {
++            val current = owner ?: return@post
++            if (current.id != id || recognitionState == RecognitionState.STOPPING) return@post
+             recognitionState = RecognitionState.STOPPING
+             try {
+                 speech?.stopListening()
+@@ -209,38 +256,47 @@
+      * This is different from `stop` in that the recognition task is immediately cancelled and no
+      * final result is emitted.
+      */
+-    fun abort() {
+-        teardownAndEnd()
++    fun abort() = abortScoped(null)
++
++    fun abortScoped(id: String?) {
++        mainHandler.post {
++            val current = owner ?: return@post
++            if (current.id != id) return@post
++            teardownAndEnd(reason = "cancel")
++        }
+     }
+ 
+     /**
+      * Destroys the speech service and stops all audio recording
+      */
+     fun destroy() {
+-        // Overwrite sendEvent to prevent sending events after destroy
+-        sendEvent = { _, _ -> }
+-        teardownAndEnd()
++        mainHandler.post {
++            disposed = true
++            emitLegacy = { _, _ -> }
++            teardownAndEnd()
++        }
+     }
+ 
+     /**
+      * Stops speech recognition, recording and updates state
+      */
+-    private fun teardownAndEnd(state: RecognitionState = RecognitionState.INACTIVE) {
++    private fun teardownAndEnd(state: RecognitionState = RecognitionState.INACTIVE, reason: String = "ended") {
++        val recipient = owner ?: return
++        owner = null // Invalidate callbacks before touching the recognizer.
+         recognitionState = RecognitionState.STOPPING
+-        mainHandler.post {
+-            try {
+-                speech?.cancel()
+-            } catch (e: Exception) {
+-                // do nothing
+-            }
+-            speech?.destroy()
+-            stopRecording()
+-            soundState = SoundState.INACTIVE
+-            sendEvent("end", null)
+-            recognitionState = state
+-            delayedFileStreamer?.close()
+-            delayedFileStreamer = null
+-        }
++        val recognizer = speech
++        speech = null
++        runCatching { recognizer?.cancel() }
++        val destroyFailed = runCatching { recognizer?.destroy() }.isFailure
++        val recorderFailed = runCatching { stopRecording(recipient) }.isFailure
++        audioRecorder = null
++        val streamerFailed = runCatching { delayedFileStreamer?.close() }.isFailure
++        val failed = destroyFailed || recorderFailed || streamerFailed
++        if (recipient.id != null && failed) cleanupFailed = true
++        delayedFileStreamer = null
++        soundState = SoundState.INACTIVE
++        recognitionState = state
++        sendEvent("end", if (recipient.id == null) null else mapOf("reason" to if (failed) "reset-required" else reason), recipient)
+     }
+ 
+     private fun createSpeechIntent(options: SpeechRecognitionOptions): Intent {
+@@ -453,20 +509,39 @@
+             }
+         }
+ 
+-    override fun onReadyForSpeech(params: Bundle?) {
++    private inner class SessionListener(private val session: Owner) : RecognitionListener {
++        private inline fun owned(block: () -> Unit) {
++            if (owner === session) block()
++        }
++        override fun onReadyForSpeech(params: Bundle?) = owned { this@ExpoSpeechService.onReadyForSpeech(params) }
++        override fun onBeginningOfSpeech() = owned { this@ExpoSpeechService.onBeginningOfSpeech() }
++        override fun onRmsChanged(rmsdB: Float) = owned { this@ExpoSpeechService.onRmsChanged(rmsdB) }
++        override fun onBufferReceived(buffer: ByteArray?) = owned { this@ExpoSpeechService.onBufferReceived(buffer) }
++        override fun onEndOfSpeech() = owned { this@ExpoSpeechService.onEndOfSpeech() }
++        override fun onError(error: Int) = owned { this@ExpoSpeechService.onError(error) }
++        override fun onResults(results: Bundle?) = owned { this@ExpoSpeechService.onResults(results) }
++        override fun onPartialResults(partialResults: Bundle?) = owned { this@ExpoSpeechService.onPartialResults(partialResults) }
++        override fun onLanguageDetection(results: Bundle) = owned { this@ExpoSpeechService.onLanguageDetection(results) }
++        override fun onSegmentResults(segmentResults: Bundle) = owned { this@ExpoSpeechService.onSegmentResults(segmentResults) }
++        override fun onEndOfSegmentedSession() = owned { this@ExpoSpeechService.onEndOfSegmentedSession() }
++        override fun onEvent(eventType: Int, params: Bundle?) =
++            owned { this@ExpoSpeechService.onEvent(eventType, params) }
++    }
++
++    private fun onReadyForSpeech(params: Bundle?) {
+         // Avoid sending this event if there was an error
+         // An error may preempt this event in the case of a permission error or a language not supported error
+-        if (recognitionState != RecognitionState.ERROR) {
+-            sendEvent("start", null)
++        if (recognitionState == RecognitionState.STARTING) {
+             recognitionState = RecognitionState.ACTIVE
++            sendEvent("start", null)
+         }
+     }
+ 
+-    override fun onBeginningOfSpeech() {
++    private fun onBeginningOfSpeech() {
+         sendEvent("speechstart", null)
+     }
+ 
+-    override fun onRmsChanged(rmsdB: Float) {
++    private fun onRmsChanged(rmsdB: Float) {
+         if (options.volumeChangeEventOptions?.enabled != true) {
+             return
+         }
+@@ -506,17 +581,17 @@
+          */
+     }
+ 
+-    override fun onBufferReceived(buffer: ByteArray?) {
++    private fun onBufferReceived(buffer: ByteArray?) {
+         // More sound has been received.
+     }
+ 
+-    override fun onEndOfSpeech() {
++    private fun onEndOfSpeech() {
+         // recognitionState = RecognitionState.INACTIVE
+         sendEvent("speechend", null)
+         log("onEndOfSpeech()")
+     }
+ 
+-    override fun onError(error: Int) {
++    private fun onError(error: Int) {
+         val errorInfo = getErrorInfo(error)
+         // Web Speech API:
+         // https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition/nomatch_event
+@@ -598,7 +673,7 @@
+             else -> 0.0f
+         }
+ 
+-    override fun onResults(results: Bundle?) {
++    private fun onResults(results: Bundle?) {
+         val resultsList = getResults(results)
+ 
+         if (resultsList.isEmpty()) {
+@@ -620,7 +695,7 @@
+         teardownAndEnd()
+     }
+ 
+-    override fun onPartialResults(partialResults: Bundle?) {
++    private fun onPartialResults(partialResults: Bundle?) {
+         val partialResultsList = getResults(partialResults)
+         // Avoid sending result event if there was an empty result, or the first result is an empty string
+         val nonEmptyStrings = partialResultsList.filter { it["transcript"]?.toString()?.isNotEmpty() ?: false }
+@@ -631,7 +706,7 @@
+         }
+     }
+ 
+-    override fun onLanguageDetection(results: Bundle) {
++    private fun onLanguageDetection(results: Bundle) {
+         val detectedLanguage = results.getString(SpeechRecognizer.DETECTED_LANGUAGE)
+         val confidence = languageDetectionConfidenceLevelToFloat(results.getInt(SpeechRecognizer.LANGUAGE_DETECTION_CONFIDENCE_LEVEL))
+ 
+@@ -654,7 +729,7 @@
+     /**
+      * For API 33: Basically same as onResults but doesn't stop
+      */
+-    override fun onSegmentResults(segmentResults: Bundle) {
++    private fun onSegmentResults(segmentResults: Bundle) {
+         val resultsList = getResults(segmentResults)
+         if (resultsList.isEmpty()) {
+             sendEvent("nomatch", null)
+@@ -675,12 +750,12 @@
+         }
+     }
+ 
+-    override fun onEndOfSegmentedSession() {
++    private fun onEndOfSegmentedSession() {
+         log("onEndOfSegmentedSession()")
+         teardownAndEnd()
+     }
+ 
+-    override fun onEvent(
++    private fun onEvent(
+         eventType: Int,
+         params: Bundle?,
+     ) {
+--- a/android/src/main/java/expo/modules/speechrecognition/ExpoSpeechRecognitionModule.kt
++++ b/android/src/main/java/expo/modules/speechrecognition/ExpoSpeechRecognitionModule.kt
+@@ -62,6 +62,7 @@
+ 
+             // Defines event names that the module can send to JavaScript.
+             Events(
++                "dualmindSpeechV1",
+                 // Fired when the user agent has started to capture audio.
+                 "audiostart",
+                 // Fired when the user agent has finished capturing audio.
+@@ -202,6 +203,17 @@
+                 promise.resolve(state)
+             }
+ 
++            Function("dualmindSpeechVersion") { 1 }
++            Function("dualmindSpeechStart") { id: String, options: SpeechRecognitionOptions ->
++                expoSpeechService.startScoped(options, id) { !hasNotGrantedRecordPermissions() }
++            }
++            Function("dualmindSpeechStop") { id: String ->
++                expoSpeechService.stopScoped(id)
++            }
++            Function("dualmindSpeechCancel") { id: String ->
++                expoSpeechService.abortScoped(id)
++            }
++
+             /** Start recognition with args: lang, interimResults, maxAlternatives */
+             Function("start") { options: SpeechRecognitionOptions ->
+                 if (hasNotGrantedRecordPermissions()) {
