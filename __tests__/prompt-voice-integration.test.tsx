@@ -1,10 +1,12 @@
 import React, { useReducer } from "react";
 import { initialSpeechDraft, reduceSpeechDraft } from "../utilities/speech-draft";
-import { Text, TextInput } from "react-native";
+import { Platform, Text, TextInput } from "react-native";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { ExpoSpeechRecognitionModule } from "expo-speech-recognition";
 import PromptButton from "../components/buttons/prompt-button";
 
+let mockApplicationId = "com.danemadsen.maid";
+jest.mock("expo-application", () => ({ get applicationId() { return mockApplicationId; } }));
 const mockPrompt = jest.fn();
 const mockSetMappings = jest.fn();
 const mockSetRoot = jest.fn();
@@ -164,4 +166,91 @@ test("replaying a final update on the same input is pure", () => {
   expect(reduceSpeechDraft(input, action)).toEqual(reduceSpeechDraft(input, action));
   expect(reduceSpeechDraft(input, action).text).toBe("Привет как дела");
   expect(input.hypothesis).toBe("как");
+});
+
+describe("scoped Android QA dictation", () => {
+  const qa = Object.assign(recognizer, {
+    dualmindSpeechVersion: jest.fn().mockReturnValue(1),
+    dualmindSpeechStart: jest.fn(),
+    dualmindSpeechStop: jest.fn(),
+    dualmindSpeechCancel: jest.fn(),
+  });
+  const permission = ExpoSpeechRecognitionModule.getPermissionsAsync as jest.Mock;
+  let previousOS: typeof Platform.OS;
+  beforeEach(() => {
+    previousOS = Platform.OS;
+    Object.assign(Platform, { OS: "android" });
+    mockApplicationId = "com.danemadsen.maid.qa";
+  });
+  afterEach(() => {
+    Object.assign(Platform, { OS: previousOS });
+    mockApplicationId = "com.danemadsen.maid";
+  });
+
+  function packet(id: string, kind: string, detail?: unknown) {
+    act(() => (callbacks.get("dualmindSpeechV1") as unknown as ((p: unknown) => void) | undefined)
+      ?.({ version: 1, id, kind, detail }));
+  }
+  async function begin(screen: ReturnType<typeof render>, n = 1): Promise<string> {
+    fireEvent.press(screen.getByTestId("dictate-button"));
+    await waitFor(() => expect(qa.dualmindSpeechStart).toHaveBeenCalledTimes(n));
+    const id = qa.dualmindSpeechStart.mock.calls[n - 1][0] as string;
+    packet(id, "accepted");
+    packet(id, "started");
+    return id;
+  }
+  const result = (id: string, transcript: string, isFinal = true) =>
+    packet(id, "result", { isFinal, results: [{ transcript }] });
+
+  test("two taps during permission check open only one attempt and cancellation prevents native start", async () => {
+    let grant!: (v: { granted: boolean; canAskAgain: boolean }) => void;
+    permission.mockImplementationOnce(() => new Promise(resolve => { grant = resolve; }));
+    const screen = render(<Harness />);
+    expect([...callbacks.keys()]).toEqual(["dualmindSpeechV1"]);
+    const mic = screen.getByTestId("dictate-button");
+    act(() => {
+      fireEvent.press(mic);
+      fireEvent.press(mic);
+    });
+    expect(permission).toHaveBeenCalledTimes(1);
+    fireEvent.press(screen.getByTestId("cancel-dictation-button"));
+    await act(async () => { grant({ granted: true, canAskAgain: false }); });
+    expect(qa.dualmindSpeechStart).not.toHaveBeenCalled();
+    expect(recognizer.start).not.toHaveBeenCalled();
+  });
+
+  test("Stop accepts one final and keeps waiting for owned close", async () => {
+    const screen = render(<Harness />);
+    const id = await begin(screen);
+    result(id, "Старый", false);
+    fireEvent.press(screen.getByTestId("stop-dictate-button"));
+    expect(qa.dualmindSpeechStop).toHaveBeenCalledWith(id);
+    result(id, "Не финал", false);
+    result(id, "Один финал");
+    result(id, "Лишний текст");
+    expect(screen.getByTestId("test-draft")).toHaveTextContent("Один финал");
+    expect(screen.queryByTestId("dictate-button")).toBeNull();
+    packet(id, "closed");
+    expect(mockPrompt).not.toHaveBeenCalled();
+  });
+
+  test("old close cannot end a newer attempt and QA manual Send submits once", async () => {
+    const screen = render(<Harness />);
+    const old = await begin(screen);
+    packet(old, "closed");
+    const id = await begin(screen, 2);
+    packet(old, "closed");
+    expect(screen.getByText("● Запись")).toBeTruthy();
+    result(id, "Сказать один раз", false);
+    const send = screen.getByTestId("send-dictated-button");
+    act(() => {
+      fireEvent.press(send);
+      fireEvent.press(send);
+    });
+    result(id, "Слишком поздно");
+    expect(qa.dualmindSpeechCancel).toHaveBeenCalledTimes(1);
+    expect(qa.dualmindSpeechCancel).toHaveBeenCalledWith(id);
+    expect(mockPrompt).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Слишком поздно")).toBeNull();
+  });
 });

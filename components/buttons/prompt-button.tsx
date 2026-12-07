@@ -3,13 +3,31 @@ import { MaterialIconButton } from "@/components/buttons/icon-button";
 import { useChat, useLLM, useSystem } from "@/context";
 import getMetadata from "@/utilities/metadata";
 import { createDictationSubmission } from "@/utilities/dictation-submission";
+import { createScopedDictation } from "@/utilities/scoped-dictation";
 import type { SpeechDraftAction } from "@/utilities/speech-draft";
+import { applicationId } from "expo-application";
 import { randomUUID } from "expo-crypto";
 import { ImagePickerAsset } from "expo-image-picker";
 import { ExpoSpeechRecognitionModule } from "expo-speech-recognition";
 import { addNode, getConversation, updateContent } from "message-nodes";
-import { Dispatch, SetStateAction, useEffect, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { Dispatch, SetStateAction, useLayoutEffect, useRef, useState } from "react";
+import { AppState, Platform, Text, View } from "react-native";
+
+type SpeechOptions = Parameters<typeof ExpoSpeechRecognitionModule.start>[0];
+type ScopedBridge = {
+  dualmindSpeechVersion?: () => number;
+  dualmindSpeechStart?: (id: string, options: SpeechOptions) => void;
+  dualmindSpeechStop?: (id: string) => void;
+  dualmindSpeechCancel?: (id: string) => void;
+  addListener: (name: "dualmindSpeechV1", listener: (event: unknown) => void) => { remove(): void };
+};
+const speechOptions: SpeechOptions = {
+  lang: "ru-RU", interimResults: true, continuous: true, addsPunctuation: true,
+  androidIntentOptions: {
+    EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 10000,
+    EXTRA_MASK_OFFENSIVE_WORDS: false,
+  },
+};
 
 interface PromptButtonProps {
   promptText: string; 
@@ -26,6 +44,8 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
   const [dictating, setDictating] = useState(false);
   const [startingDictation, setStartingDictation] = useState(false);
   const starting = useRef(false);
+  const scoped = useRef<ReturnType<typeof createScopedDictation> | null>(null);
+  const [qaPhase, setQaPhase] = useState("idle");
   const submission = useRef(createDictationSubmission()).current;
 
   const prompt = () => {
@@ -105,6 +125,7 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
   };
 
   const dictate = async () => {
+    if (scoped.current) { await scoped.current.begin(); return; }
     setStartingDictation(true);
     starting.current = true;
     dispatchDraft({ type: "begin" });
@@ -142,16 +163,7 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
     }
 
     try {
-      ExpoSpeechRecognitionModule.start({
-        lang: "ru-RU",
-        interimResults: true,
-        continuous: true,
-        addsPunctuation: true,
-        androidIntentOptions: {
-          EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 10000,
-          EXTRA_MASK_OFFENSIVE_WORDS: false,
-        }
-      });
+      ExpoSpeechRecognitionModule.start(speechOptions);
     } catch (error) {
       console.error("Error starting speech recognition:", error);
       starting.current = false;
@@ -161,6 +173,7 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
   };
 
   const stopDictation = () => {
+    if (scoped.current) { scoped.current.stop(); return; }
     starting.current = false;
     dispatchDraft({ type: "end" });
     try {
@@ -178,7 +191,44 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
     }
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (Platform.OS === "android" && applicationId === "com.danemadsen.maid.qa") {
+      const bridge = ExpoSpeechRecognitionModule as unknown as ScopedBridge;
+      const start = bridge.dualmindSpeechStart;
+      const stop = bridge.dualmindSpeechStop;
+      const cancel = bridge.dualmindSpeechCancel;
+      if (start && stop && cancel && bridge.dualmindSpeechVersion?.() === 1) {
+        const session = createScopedDictation({
+          nextId: randomUUID,
+          getPermissions: () => ExpoSpeechRecognitionModule.getPermissionsAsync(),
+          requestPermissions: () => ExpoSpeechRecognitionModule.requestPermissionsAsync(),
+          start: id => start.call(bridge, id, speechOptions),
+          stop: id => stop.call(bridge, id),
+          cancel: id => cancel.call(bridge, id),
+        }, {
+          phase: phase => {
+            setQaPhase(phase);
+            setDictating(phase === "recording");
+            if (phase === "permission") dispatchDraft({ type: "begin" });
+            if (phase === "recording") dispatchDraft({ type: "start" });
+            if (phase === "idle") dispatchDraft({ type: "end" });
+          },
+          result: (transcript, isFinal) => dispatchDraft({ type: "segment", transcript, isFinal }),
+        });
+        const listener = bridge.addListener("dualmindSpeechV1", session.receive);
+        const appState = AppState.addEventListener("change", state => {
+          if (state === "background") session.cancel();
+        });
+        scoped.current = session;
+        return () => {
+          scoped.current = null;
+          session.dispose();
+          listener.remove();
+          appState.remove();
+        };
+      }
+    }
+
     const startListener = ExpoSpeechRecognitionModule.addListener("start", () => {
       if (!starting.current) return;
       starting.current = false;
@@ -230,6 +280,10 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
           <MaterialIconButton testID="send-dictated-button" icon="send" size={28}
             color={colorScheme.primary} disabled={!LLM.ready}
             onPress={() => {
+              if (scoped.current) {
+                if (LLM.ready) scoped.current.send(prompt);
+                return;
+              }
               // Android may still deliver a final result after stop().
               if (!submission.submit(LLM.ready)) return;
               stopDictation();
@@ -239,7 +293,21 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
       </View>
     );
   }
-    else if (LLM.ready && LLM.busy) {
+  if (qaPhase !== "idle") {
+    return (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Text accessibilityRole="text" style={{ color: colorScheme.primary }}>
+          {qaPhase === "permission" || qaPhase === "requested" || qaPhase === "accepted"
+            ? "Подготовка записи" : "Завершение записи"}
+        </Text>
+        {qaPhase !== "discarding" && (
+          <MaterialIconButton testID="cancel-dictation-button" icon="close" size={28}
+            color={colorScheme.primary} onPress={() => scoped.current?.cancel()} />
+        )}
+      </View>
+    );
+  }
+  if (LLM.ready && LLM.busy) {
     return (
       <MaterialIconButton
         testID="stop-button"
