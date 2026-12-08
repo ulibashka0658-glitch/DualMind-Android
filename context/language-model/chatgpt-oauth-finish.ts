@@ -3,13 +3,39 @@ import { prepareChatGptCodeExchange } from "./chatgpt-oauth-exchange-request";
 import { exchangeAndStoreChatGptIdentity } from "./chatgpt-oauth-identity";
 
 const MAX_TOKEN_BYTES = 64 * 1024;
+const EXCHANGE_TIMEOUT_MS = 30_000;
 type IdentityDependencies = Parameters<typeof exchangeAndStoreChatGptIdentity>[1];
-type Dependencies = Omit<IdentityDependencies, "exchange"> & {
+type Dependencies = Omit<IdentityDependencies, "exchange" | "saveIdentity"> & {
   request: (url: string, init: RequestInit) => Promise<Response>;
+  // Synchronous publication only. An async store must stage and guard its own commit.
+  commitIdentity: (identity: Parameters<IdentityDependencies["saveIdentity"]>[0]) => undefined;
 };
 
 function checkActive(signal: AbortSignal) {
   if (signal.aborted) throw new Error("ChatGPT sign-in canceled");
+}
+
+function awaitAbortable<T>(signal: AbortSignal, work: () => Promise<T>, discard?: (value: T) => void) {
+  checkActive(signal);
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => reject(new Error("ChatGPT sign-in canceled"));
+    signal.addEventListener("abort", cancel, { once: true });
+    Promise.resolve().then(() => {
+      checkActive(signal);
+      return work();
+    }).then(value => {
+      signal.removeEventListener("abort", cancel);
+      if (signal.aborted) {
+        try { discard?.(value); } catch { /* Do not surface transport cleanup errors. */ }
+        cancel();
+      } else {
+        resolve(value);
+      }
+    }, err => {
+      signal.removeEventListener("abort", cancel);
+      reject(err);
+    });
+  });
 }
 
 async function parseTokenResponse(response: Response, signal: AbortSignal): Promise<{ idToken: string }> {
@@ -57,34 +83,56 @@ async function parseTokenResponse(response: Response, signal: AbortSignal): Prom
   }
 }
 
-/** In-test orchestration only. The caller must inject I/O and a bounded signal. */
+/** In-test orchestration only. The caller must inject I/O; no real client is provided. */
 export async function finishChatGptPlanIdentity(
   attempt: { complete(url: string): CallbackResult },
   callbackUrl: string,
-  signal: AbortSignal,
+  callerSignal: AbortSignal,
   deps: Dependencies,
   savedSubject?: string,
 ): Promise<"verified" | "denied"> {
   const callback = attempt.complete(callbackUrl);
   if (callback.kind === "denied") return "denied";
-  checkActive(signal);
-  await exchangeAndStoreChatGptIdentity(callback, {
-    nowSeconds: deps.nowSeconds,
-    async exchange(input) {
-      const { url, init } = prepareChatGptCodeExchange(input, signal);
-      let response: Response;
-      try { response = await deps.request(url, init); }
-      catch { throw new Error("ChatGPT code exchange unavailable"); }
-      return parseTokenResponse(response, signal);
-    },
-    verifySignature: token => {
-      checkActive(signal);
-      return deps.verifySignature(token);
-    },
-    saveIdentity: identity => {
-      checkActive(signal);
-      return deps.saveIdentity(identity);
-    },
-  }, savedSubject);
-  return "verified";
+  checkActive(callerSignal);
+  const controller = new AbortController();
+  const { signal } = controller;
+  const abort = () => controller.abort();
+  callerSignal.addEventListener("abort", abort, { once: true });
+  const cutoff = performance.now() + EXCHANGE_TIMEOUT_MS;
+  const timeout = setTimeout(abort, EXCHANGE_TIMEOUT_MS);
+  const active = () => {
+    if (performance.now() >= cutoff) abort();
+    checkActive(signal);
+  };
+  try {
+    await exchangeAndStoreChatGptIdentity(callback, {
+      nowSeconds: deps.nowSeconds,
+      async exchange(input) {
+        active();
+        const { url, init } = prepareChatGptCodeExchange(input, signal);
+        let response: Response;
+        try {
+          response = await awaitAbortable(signal, () => deps.request(url, init),
+            late => { if (late.body) void late.body.cancel().catch(() => undefined); });
+        } catch {
+          active();
+          throw new Error("ChatGPT code exchange unavailable");
+        }
+        return parseTokenResponse(response, signal);
+      },
+      verifySignature: token => {
+        active();
+        return awaitAbortable(signal, () => deps.verifySignature(token));
+      },
+      async saveIdentity(identity) {
+        active();
+        // No await between the abort check and synchronous publication.
+        deps.commitIdentity(identity);
+      },
+    }, savedSubject);
+    return "verified";
+  } finally {
+    clearTimeout(timeout);
+    callerSignal.removeEventListener("abort", abort);
+  }
 }
