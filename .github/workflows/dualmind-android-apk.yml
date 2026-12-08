@@ -40,6 +40,9 @@ jobs:
       - name: Apply pinned Android voice bridge prototype
         if: env.DUALMIND_ANDROID_QA == '1'
         run: bash tools/apply-android-voice-qa.sh
+      - name: Stage browser loopback module only for Android QA
+        if: env.DUALMIND_ANDROID_QA == '1'
+        run: bash tools/stage-android-loopback-qa.sh
       - name: Generate Android project
         run: CI=1 yarn prebuild --no-install
       - name: Build standalone test APK

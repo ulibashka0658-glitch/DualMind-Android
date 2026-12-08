@@ -1,0 +1,4 @@
+{
+  "platforms": ["android"],
+  "android": { "modules": ["org.dualmind.loopbackqa.LoopbackBrowserQaModule"] }
+}
