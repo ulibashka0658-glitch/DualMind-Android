@@ -39,6 +39,41 @@ final class LoopbackBrowserQa implements AutoCloseable {
     boolean hasActiveConnection() { synchronized (lifecycle) { return active != null; } }
     boolean isClosed() { return server.isClosed(); }
 
+    // Owns one result until it is collected, even if the listener has expired.
+    static final class Session implements AutoCloseable {
+        private LoopbackBrowserQa fixture;
+        private boolean destroyed;
+
+        synchronized URI start(int lifetimeMs) throws IOException {
+            if (destroyed || fixture != null) throw new IllegalStateException("Browser check unavailable");
+            LoopbackBrowserQa opened = new LoopbackBrowserQa(lifetimeMs);
+            try {
+                URI url = opened.start();
+                fixture = opened;
+                return url;
+            } catch (RuntimeException error) {
+                try { opened.close(); } catch (IOException cleanup) { error.addSuppressed(cleanup); }
+                throw error;
+            }
+        }
+
+        synchronized boolean finish() throws IOException {
+            if (destroyed) throw new IllegalStateException("Browser check destroyed");
+            LoopbackBrowserQa existing = fixture;
+            fixture = null;
+            if (existing == null) return false;
+            existing.close();
+            return existing.returned();
+        }
+
+        @Override public synchronized void close() throws IOException {
+            destroyed = true;
+            LoopbackBrowserQa existing = fixture;
+            fixture = null;
+            if (existing != null) existing.close();
+        }
+    }
+
     private static int remaining(long end) throws SocketTimeoutException {
         long left = end - System.nanoTime();
         if (left <= 0) throw new SocketTimeoutException();

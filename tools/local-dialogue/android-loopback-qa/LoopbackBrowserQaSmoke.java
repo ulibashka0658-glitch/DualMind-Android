@@ -28,6 +28,49 @@ class LoopbackBrowserQaSmoke {
             return new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
         }
     }
+    static void refusesStart(LoopbackBrowserQa.Session session) throws Exception {
+        try {
+            session.start(7000);
+            throw new AssertionError("Unexpected second listener");
+        } catch (IllegalStateException expected) { /* Refused. */ }
+    }
+    static void verifySession(HttpClient http) throws Exception {
+        try (LoopbackBrowserQa.Session session = new LoopbackBrowserQa.Session()) {
+            require(!session.finish());
+            URI expired = session.start(120);
+            try (Socket partial = new Socket("127.0.0.1", expired.getPort())) {
+                send(partial, "GET /auth/callback?");
+                partial.setSoTimeout(1500);
+                require(partial.getInputStream().read() == -1);
+            }
+            refusesStart(session);
+            require(!session.finish() && !session.finish());
+
+            URI retry = session.start(7000);
+            require(!retry.getPath().equals(expired.getPath()));
+            refusesStart(session);
+            HttpResponse<String> page = get(http, retry);
+            Matcher link = Pattern.compile("href=\"([^\"]+)\"").matcher(page.body());
+            require(page.statusCode() == 200 && link.find());
+            require(get(http, retry.resolve(link.group(1))).statusCode() == 200);
+            require(session.finish() && !session.finish());
+
+            URI active = session.start(7000);
+            try (Socket partial = new Socket("127.0.0.1", active.getPort())) {
+                send(partial, "GET /auth/callback?");
+                session.close();
+                partial.setSoTimeout(1500);
+                try { require(partial.getInputStream().read() == -1); }
+                catch (java.net.SocketException expected) { /* Socket reset on close. */ }
+            }
+            refusesStart(session);
+            try {
+                session.finish();
+                throw new AssertionError("Collected after destruction");
+            } catch (IllegalStateException expected) { /* Refused. */ }
+        }
+        System.out.println("PASS: session expiry, retry, single collection and destroy");
+    }
     public static void main(String[] args) throws Exception {
         HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(1)).build();
@@ -75,6 +118,7 @@ class LoopbackBrowserQaSmoke {
             require(partial.getInputStream().read() == -1);
             require(!expiring.returned());
         }
+        verifySession(http);
         System.out.println("PASS: loopback, one-time return, invalid HTTP, blocked headers, expiry and close");
     }
 }
