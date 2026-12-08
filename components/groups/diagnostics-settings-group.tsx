@@ -7,7 +7,7 @@ import * as Device from "expo-device";
 import * as Network from "expo-network";
 import { getLogs, subscribeLogs } from "@/utilities/logger";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Alert, AppState, Pressable, Share, StyleSheet, Text, View } from "react-native";
+import { Alert, AppState, Platform, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { createControlDispatcher } from "@/utils/dualmind-control-dispatcher";
 import { createSingleUseStatusGrant } from "@/utils/dualmind-status-grant";
@@ -39,13 +39,19 @@ export default function DiagnosticsSettingsGroup() {
   const sharing = useRef(false);
   const pendingStatusCheck = useRef<object | null>(null);
   const browserCheckEnabled = Application.applicationId === "com.danemadsen.maid.qa";
+  const ledgerCheckEnabled = Platform.OS === "android" && browserCheckEnabled;
+  const ledgerPresentation = useRef(0);
   useLayoutEffect(() => {
     if (!browserCheckEnabled) return;
     const subscription = AppState.addEventListener("change", state => {
-      if (state !== "active") pendingStatusCheck.current = null;
+      if (state !== "active") {
+        pendingStatusCheck.current = null;
+        ledgerPresentation.current++;
+      }
     });
     return () => {
       pendingStatusCheck.current = null;
+      ledgerPresentation.current++;
       subscription.remove();
     };
   }, [browserCheckEnabled]);
@@ -174,6 +180,25 @@ export default function DiagnosticsSettingsGroup() {
         await runBrowserReturnDiagnostic());
     } catch {
       Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
+    } finally {
+      sharing.current = false;
+      setBusy(false);
+    }
+  };
+
+  const runLedgerCheck = async () => {
+    if (!ledgerCheckEnabled || sharing.current || AppState.currentState !== "active") return;
+    const presentation = ledgerPresentation.current;
+    const canPresent = () => ledgerPresentation.current === presentation && AppState.currentState === "active";
+    sharing.current = true;
+    setBusy(true);
+    try {
+      const { runChatGptLedgerQa } = await import("@/context/language-model/chatgpt-identity-ledger-qa");
+      if (!canPresent()) return;
+      const result = await runChatGptLedgerQa(Platform.OS, Application.applicationId);
+      if (canPresent()) showCopyableResult(t("Проверка хранилища входа", "Sign-in storage check"), result);
+    } catch {
+      if (canPresent()) Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
     } finally {
       sharing.current = false;
       setBusy(false);
@@ -403,6 +428,7 @@ export default function DiagnosticsSettingsGroup() {
     <View style={styles.view}>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => {
         pendingStatusCheck.current = null;
+        ledgerPresentation.current++;
         setExpanded(value => !value);
       }} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 8 }}>
         <Text style={styles.title}>{t("Диагностика и подключение", "Diagnostics and connection")}</Text>
@@ -447,6 +473,11 @@ export default function DiagnosticsSettingsGroup() {
           {browserCheckEnabled && (
             <Pressable accessibilityRole="button" disabled={busy} onPress={runStatusGrantCheck} style={styles.button}>
               <Text style={styles.buttonText}>{t("Проверить локальное разрешение", "Check local status permission")}</Text>
+            </Pressable>
+          )}
+          {ledgerCheckEnabled && (
+            <Pressable accessibilityRole="button" disabled={busy} onPress={runLedgerCheck} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Тест хранилища входа без аккаунта", "Test sign-in storage without an account")}</Text>
             </Pressable>
           )}
           <Pressable accessibilityRole="button" disabled={busy} onPress={runConsentCheck} style={styles.button}>
