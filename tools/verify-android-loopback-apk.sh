@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ $# == 3 && ( "$3" == 0 || "$3" == 1 ) ]] || {
+  echo "Usage: $0 DEXDUMP APK QA_0_OR_1" >&2
+  exit 2
+}
+
+# Read defined classes across all DEX files, not class references or JS strings.
+"$1" "$2" | LC_ALL=C awk -v qa="$3" '
+  BEGIN { quote = sprintf("%c", 39); prefix = quote "Lorg/dualmind/loopbackqa/" }
+  $1 == "Class" && $2 == "descriptor" && $3 == ":" && NF == 4 && $4 ~ /^.L[^[:space:]]+;.$/ {
+    seen++
+    if (index($4, prefix) != 1) next
+    count++
+    if ($4 == prefix "LoopbackBrowserQaModule;" quote) module++
+    if ($4 == prefix "LoopbackBrowserQa;" quote) server++
+  }
+  END {
+    if (!seen || (qa == 1 ? module != 1 || server != 1 : count != 0)) {
+      printf "Loopback DEX mismatch: QA=%d, definitions=%d, QA classes=%d, module=%d, server=%d\n", qa, seen, count, module, server > "/dev/stderr"
+      exit 1
+    }
+    printf "Loopback DEX verified: QA=%d, QA classes=%d\n", qa, count
+  }
+'

@@ -48,14 +48,15 @@ jobs:
       - name: Build standalone test APK
         working-directory: android
         run: bash gradlew :app:assembleRelease --no-daemon --stacktrace
-      - name: Verify APK signatures and package
+      - name: Verify APK signatures, package and QA class isolation
         shell: bash
         run: |
           set -euo pipefail
           signer="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
           test -n "$signer"
           aapt="$(dirname "$signer")/aapt"
-          test -x "$aapt"
+          dexdump="$(dirname "$signer")/dexdump"
+          test -x "$aapt" && test -x "$dexdump"
           expected="com.danemadsen.maid"
           if [[ "$DUALMIND_ANDROID_QA" == 1 ]]; then expected="$expected.qa"; fi
           shopt -s nullglob
@@ -65,6 +66,7 @@ jobs:
             "$signer" verify --verbose "$apk"
             badging="$("$aapt" dump badging "$apk")"
             grep -Fq "package: name='$expected' " <<< "$badging"
+            bash tools/verify-android-loopback-apk.sh "$dexdump" "$apk" "$DUALMIND_ANDROID_QA"
           done
       - uses: actions/upload-artifact@v4
         with:
