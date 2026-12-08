@@ -25,6 +25,8 @@ jobs:
         with:
           node-version: '22'
           cache: yarn
+      - name: Check SQLite sign-in ledger
+        run: node --experimental-strip-types --test tools/local-dialogue/check-chatgpt-identity-ledger.mjs
       - name: Install dependencies
         run: yarn install --frozen-lockfile --non-interactive
       - name: Check TypeScript

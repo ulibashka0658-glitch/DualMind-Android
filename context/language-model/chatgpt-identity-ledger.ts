@@ -26,6 +26,14 @@ export async function createChatGptIdentityLedger(db: Database) {
     return revision;
   }
   return {
+    // Call once at startup, only when this process owns the sign-in flow and
+    // no earlier owner can still be active. Opening another handle is not recovery.
+    async recoverInterruptedAttempt() {
+      const result = await db.runAsync(`
+        UPDATE chatgpt_identity_ledger SET pending = 0 WHERE slot = 1 AND pending = 1
+      `);
+      return result.changes === 1;
+    },
     async begin() {
       const row = await db.getFirstAsync<{ revision: number }>(`
         UPDATE chatgpt_identity_ledger SET revision = revision + 1, pending = 1
