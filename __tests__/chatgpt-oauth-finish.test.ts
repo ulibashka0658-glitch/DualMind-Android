@@ -110,11 +110,15 @@ test("abort closes a stalled JSON body without committing", async () => {
   let entered!: () => void;
   const reading = new Promise<void>(resolve => { entered = resolve; });
   const cancel = jest.fn();
-  t.request.mockResolvedValueOnce(new Response(new ReadableStream({
+  const body = new ReadableStream({
     pull() { entered(); },
     cancel,
-  }, { highWaterMark: 0 }), { headers: { "content-type": "application/json" } }));
-  const done = expect(t.finish()).rejects.toThrow();
+  }, { highWaterMark: 0 });
+  const response = new Response(null, { headers: { "content-type": "application/json" } });
+  // Expose the exact stream under test; the Jest Response shim may wrap or read a constructor body.
+  Object.defineProperty(response, "body", { value: body });
+  t.request.mockResolvedValueOnce(response);
+  const done = expect(t.finish()).rejects.toThrow("ChatGPT code exchange could not be verified");
   await reading;
   t.controller.abort();
   await done;
