@@ -56,7 +56,7 @@ export function createChatGptOAuthAttempt(crypto: Crypto, now: () => number) {
   const expire = () => {
     if (pending && now() >= pending.expiresAt) cancel();
   };
-  return {
+  const manager = {
     async begin(port: number, config: Client): Promise<BeginResult> {
       expire();
       if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid callback port");
@@ -121,5 +121,15 @@ export function createChatGptOAuthAttempt(crypto: Crypto, now: () => number) {
       return { kind: "registration-candidate", candidateClientId: clientId, ...fields };
     },
     cancel,
+  };
+  return {
+    ...manager,
+    completeForExchange(rawUrl: string) {
+      const callback = manager.complete(rawUrl);
+      const completedGeneration = generation;
+      // Consuming the callback is one-use. A later begin or cancel invalidates
+      // permission to publish the identity from this exchange.
+      return { callback, isCurrent: () => generation === completedGeneration };
+    },
   };
 }

@@ -1,4 +1,4 @@
-import type { CallbackResult } from "./chatgpt-oauth-attempt";
+import type { createChatGptOAuthAttempt } from "./chatgpt-oauth-attempt";
 import { prepareChatGptCodeExchange } from "./chatgpt-oauth-exchange-request";
 import { exchangeAndStoreChatGptIdentity } from "./chatgpt-oauth-identity";
 
@@ -85,13 +85,13 @@ async function parseTokenResponse(response: Response, signal: AbortSignal): Prom
 
 /** In-test orchestration only. The caller must inject I/O; no real client is provided. */
 export async function finishChatGptPlanIdentity(
-  attempt: { complete(url: string): CallbackResult },
+  attempt: Pick<ReturnType<typeof createChatGptOAuthAttempt>, "completeForExchange">,
   callbackUrl: string,
   callerSignal: AbortSignal,
   deps: Dependencies,
   savedSubject?: string,
 ): Promise<"verified" | "denied"> {
-  const callback = attempt.complete(callbackUrl);
+  const { callback, isCurrent } = attempt.completeForExchange(callbackUrl);
   if (callback.kind === "denied") return "denied";
   checkActive(callerSignal);
   const controller = new AbortController();
@@ -101,7 +101,7 @@ export async function finishChatGptPlanIdentity(
   const cutoff = performance.now() + EXCHANGE_TIMEOUT_MS;
   const timeout = setTimeout(abort, EXCHANGE_TIMEOUT_MS);
   const active = () => {
-    if (performance.now() >= cutoff) abort();
+    if (!isCurrent() || performance.now() >= cutoff) abort();
     checkActive(signal);
   };
   try {
