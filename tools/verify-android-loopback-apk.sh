@@ -15,10 +15,13 @@ set -euo pipefail
     count++
     if ($4 == prefix "LoopbackBrowserQaModule;" quote) module++
     if ($4 == prefix "LoopbackBrowserQa;" quote) server++
+    if ($4 == prefix "LoopbackCallbackQaCheck;" quote) callback++
+    if ($4 == prefix "LoopbackCallbackListener;" quote) listener++
+    if ($4 == prefix "LoopbackCallbackRequest;" quote) parser++
   }
   END {
-    if (!seen || (qa == 1 ? module != 1 || server != 1 : count != 0)) {
-      printf "Loopback DEX mismatch: QA=%d, definitions=%d, QA classes=%d, module=%d, server=%d\n", qa, seen, count, module, server > "/dev/stderr"
+    if (!seen || (qa == 1 ? module != 1 || server != 1 || callback != 1 || listener != 1 || parser != 1 : count != 0)) {
+      printf "Loopback DEX mismatch: QA=%d, definitions=%d, QA classes=%d, module=%d, server=%d, callback=%d, listener=%d, parser=%d\n", qa, seen, count, module, server, callback, listener, parser > "/dev/stderr"
       exit 1
     }
     printf "Loopback DEX verified: QA=%d, QA classes=%d\n", qa, count

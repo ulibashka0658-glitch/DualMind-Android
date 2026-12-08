@@ -4,6 +4,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class LoopbackBrowserQaModule : Module() {
+  private val callbackCheck = LoopbackCallbackQaCheck()
   private val session = LoopbackBrowserQa.Session()
 
   private fun requireQa() {
@@ -25,7 +26,13 @@ class LoopbackBrowserQaModule : Module() {
       session.finish()
     }
 
+    AsyncFunction("checkCallback") {
+      requireQa()
+      runCatching { callbackCheck.run() }.getOrDefault(false)
+    }
+
     OnDestroy {
+      runCatching { callbackCheck.close() }
       runCatching { session.close() }
     }
   }

@@ -2,3 +2,6 @@
 # This library is only staged for the separate Android QA application.
 -keep class org.dualmind.loopbackqa.LoopbackBrowserQaModule { public <init>(); }
 -keep class org.dualmind.loopbackqa.LoopbackBrowserQa { <init>(int); }
+-keep class org.dualmind.loopbackqa.LoopbackCallbackQaCheck { <init>(); boolean run(); }
+-keep class org.dualmind.loopbackqa.LoopbackCallbackListener { <init>(int, java.util.function.Predicate); }
+-keep class org.dualmind.loopbackqa.LoopbackCallbackRequest { java.net.URI parse(byte[], int); }
