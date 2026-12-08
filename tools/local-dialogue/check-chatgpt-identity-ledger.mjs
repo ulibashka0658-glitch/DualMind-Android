@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createChatGptIdentityLedger } from "../../context/language-model/chatgpt-identity-ledger.ts";
@@ -138,4 +139,62 @@ test("writer contention rejects distinctly from a stale revision without retryin
     owner?.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("verified callback reaches the ledger, but denied or superseded attempts do not publish", async t => {
+  // Node's strip-types loader requires explicit extensions; keep Metro's imports untouched.
+  const urls = new Map();
+  for (const name of ["chatgpt-oauth-attempt", "chatgpt-oauth-exchange-request", "chatgpt-oauth-identity", "chatgpt-oauth-finish"]) {
+    const source = readFileSync(new URL("../../context/language-model/" + name + ".ts", import.meta.url), "utf8");
+    const js = stripTypeScriptTypes(source).replace(/from "\.\/(chatgpt-oauth-[^"]+)"/g, (_, dependency) => {
+      assert.ok(urls.has(dependency), "Unexpected fixture dependency");
+      return 'from "' + urls.get(dependency) + '"';
+    });
+    urls.set(name, "data:text/javascript;base64," + Buffer.from(js).toString("base64"));
+  }
+  const { createChatGptOAuthAttempt } = await import(urls.get("chatgpt-oauth-attempt"));
+  const { finishChatGptPlanIdentity } = await import(urls.get("chatgpt-oauth-finish"));
+  const { main } = await fixture(t);
+  let seed = 0;
+  const attempt = createChatGptOAuthAttempt({
+    random32: () => new Uint8Array(32).fill(++seed),
+    sha256: async () => new Uint8Array(32).fill(5),
+  }, () => 0);
+  let requests = 0;
+  async function stage(subject, denied = false) {
+    const revision = await main.begin();
+    const browser = await attempt.begin(1455, { kind: "register" });
+    const callback = browser.redirectUri + "?" + new URLSearchParams(denied
+      ? { state: browser.state, error: "access_denied" }
+      : { state: browser.state, code: "synthetic", client_id: "oaiapp_fixture" });
+    let candidate;
+    const finish = () => finishChatGptPlanIdentity(attempt, callback, new AbortController().signal, {
+      nowSeconds: () => 100,
+      async request() {
+        requests++;
+        return new Response(JSON.stringify({
+          scope: "openid chatgpt.tokens.use.direct resource.invoke", id_token: "fixture",
+        }), { headers: { "content-type": "application/json" } });
+      },
+      verifySignature: async () => ({ iss: "https://auth.openai.com", aud: "oaiapp_fixture",
+        exp: 121, nonce: browser.nonce, sub: subject }),
+      commitIdentity(value) { candidate = value; return undefined; },
+    });
+    return { finish, revision, candidate: () => candidate };
+  }
+
+  const a = await stage("A");
+  assert.equal(await a.finish(), "verified");
+  assert.equal(await main.read(), null);
+  const b = await stage("B");
+  assert.equal(await b.finish(), "verified");
+  assert.equal(await main.commit(b.revision, b.candidate()), true);
+  assert.equal(await main.commit(a.revision, a.candidate()), false);
+  await assert.rejects(b.finish(), /No active OAuth attempt/);
+  const rejected = await stage("denied", true);
+  assert.equal(await rejected.finish(), "denied");
+  assert.equal(rejected.candidate(), undefined);
+  assert.equal(await main.cancel(rejected.revision), true);
+  assert.equal(requests, 2);
+  assert.equal((await main.read()).subject, "B");
 });
