@@ -1,11 +1,11 @@
+import { openDatabaseAsync } from "expo-sqlite";
 import { createChatGptIdentityLedger } from "./chatgpt-identity-ledger";
 
 export async function runChatGptLedgerQa(platform: string, appId?: string | null) {
   if (platform !== "android" || appId !== "com.danemadsen.maid.qa") {
     throw new Error("Sign-in storage check is Android QA only");
   }
-  const sqlite = await import("expo-sqlite");
-  const db = await sqlite.openDatabaseAsync(":memory:", { useNewConnection: true });
+  const db = await openDatabaseAsync(":memory:", { useNewConnection: true });
   const fixture = (subject: string) => ({ issuer: "https://fixture.invalid", clientId: "qa-fixture", subject });
   try {
     const ledger = await createChatGptIdentityLedger(db);
