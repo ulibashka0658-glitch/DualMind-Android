@@ -20,6 +20,11 @@ jobs:
         uses: actions/checkout@v4
       - name: Check local dialogue
         run: python3 -B -m unittest discover -s tools/local-dialogue -v
+      - name: Check JVM loopback browser fixture
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 11 -d "$classes" tools/local-dialogue/android-loopback-qa/*.java
+          java -cp "$classes" LoopbackBrowserQaSmoke
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:

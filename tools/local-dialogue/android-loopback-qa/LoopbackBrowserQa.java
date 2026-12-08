@@ -1,0 +1,110 @@
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+// Synthetic browser QA only. No OAuth code, tokens, external requests or Android wiring.
+final class LoopbackBrowserQa implements AutoCloseable {
+    private static final int MAX_BYTES = 4096, MAX_REQUESTS = 12;
+    private final ServerSocket server = new ServerSocket();
+    private final AtomicBoolean returned = new AtomicBoolean();
+    private final String state, host;
+    private final long deadline;
+    private final Thread worker;
+
+    LoopbackBrowserQa(int lifetimeMs) throws IOException {
+        if (lifetimeMs < 1 || lifetimeMs > 20000) throw new IllegalArgumentException("Invalid lifetime");
+        byte[] random = new byte[16];
+        new SecureRandom().nextBytes(random);
+        StringBuilder key = new StringBuilder(32);
+        for (byte value : random) {
+            key.append(Character.forDigit((value & 255) >>> 4, 16));
+            key.append(Character.forDigit(value & 15, 16));
+        }
+        state = key.toString();
+        try { server.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127,0,0,1}), 0), 4); }
+        catch (IOException e) { server.close(); throw e; }
+        host = "127.0.0.1:" + server.getLocalPort();
+        deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lifetimeMs);
+        worker = new Thread(this::serve, "dualmind-browser-fixture");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    URI start() { return URI.create("http://" + host + "/qa-start/" + state); }
+    boolean returned() { return returned.get(); }
+    boolean isClosed() { return server.isClosed(); }
+
+    private static int remaining(long end) throws SocketTimeoutException {
+        long left = end - System.nanoTime();
+        if (left <= 0) throw new SocketTimeoutException();
+        return (int) Math.max(1, TimeUnit.NANOSECONDS.toMillis(left));
+    }
+
+    private void serve() {
+        try {
+            for (int i = 0; i < MAX_REQUESTS; i++) {
+                server.setSoTimeout(remaining(deadline));
+                try (Socket socket = server.accept()) {
+                    try { handle(socket); } catch (IOException ignored) { /* Test client left. */ }
+                }
+            }
+        } catch (IOException ignored) { /* Closed or expired. */ }
+        finally { try { server.close(); } catch (IOException ignored) {} }
+    }
+
+    private void handle(Socket socket) throws IOException {
+        long cutoff = Math.min(deadline, System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
+        InputStream input = new BufferedInputStream(socket.getInputStream());
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        int tail = 0;
+        while (data.size() < MAX_BYTES) {
+            socket.setSoTimeout(remaining(cutoff));
+            int value = input.read();
+            if (value < 0 || value > 127) return;
+            data.write(value);
+            tail = (tail << 8) | value;
+            if (tail == 0x0d0a0d0a) break;
+        }
+        if (tail != 0x0d0a0d0a) return;
+        String[] lines = new String(data.toByteArray(), StandardCharsets.US_ASCII).split("\\r\\n");
+        int hosts = 0;
+        for (int i = 1; i < lines.length; i++) {
+            if (lines[i].regionMatches(true, 0, "Host:", 0, 5)) {
+                if (!host.equals(lines[i].substring(5).trim())) { reply(socket, false, "Not accepted"); return; }
+                hosts++;
+            }
+        }
+        if (hosts != 1) { reply(socket, false, "Not accepted"); return; }
+        if (lines[0].equals("GET /qa-start/" + state + " HTTP/1.1") && !returned()) {
+            reply(socket, true, "<!doctype html><title>DualMind QA</title><a href=\"/auth/callback?qa_state="
+                    + state + "\">Return to test</a>");
+        } else if (lines[0].equals("GET /auth/callback?qa_state=" + state + " HTTP/1.1")
+                && returned.compareAndSet(false, true)) {
+            reply(socket, true, "Return received. Go back to DualMind QA.");
+        } else {
+            reply(socket, false, "Not accepted");
+        }
+    }
+
+    private static void reply(Socket socket, boolean ok, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.US_ASCII);
+        String headers = "HTTP/1.1 " + (ok ? "200 OK" : "400 Bad Request")
+                + "\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer"
+                + "\r\nContent-Type: text/html; charset=us-ascii\r\nConnection: close\r\nContent-Length: "
+                + bytes.length + "\r\n\r\n";
+        OutputStream output = socket.getOutputStream();
+        output.write(headers.getBytes(StandardCharsets.US_ASCII));
+        output.write(bytes);
+        output.flush();
+    }
+
+    @Override public void close() throws IOException {
+        server.close();
+        try { worker.join(2200); }
+        catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new IOException(error); }
+        if (worker.isAlive()) throw new IOException("Fixture worker did not stop");
+    }
+}
