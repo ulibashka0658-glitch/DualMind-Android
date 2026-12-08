@@ -48,6 +48,30 @@ jobs:
       - name: Build standalone test APK
         working-directory: android
         run: bash gradlew :app:assembleRelease --no-daemon --stacktrace
+      - name: Report Expo registration and R8 entries for the QA bridge
+        if: env.DUALMIND_ANDROID_QA == '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          module=org.dualmind.loopbackqa.LoopbackBrowserQaModule
+          found=0
+          for root in android node_modules/expo/android/build/generated; do
+            [[ -d "$root" ]] || continue
+            while IFS= read -r -d '' provider; do
+              if grep -Fq "$module" "$provider"; then
+                echo "QA bridge present in generated Expo provider"
+                found=1
+              fi
+            done < <(find "$root" -type f \( -name ExpoModulesPackageList.kt -o -name ExpoModulesPackageList.java \) -print0)
+          done
+          if [[ "$found" == 0 ]]; then
+            echo "::warning::QA bridge not confirmed in generated Expo provider"
+          fi
+          for file in android/app/build/outputs/mapping/release/{mapping,usage,configuration}.txt; do
+            [[ -f "$file" ]] || continue
+            echo "QA classes in ${file##*/}:"
+            awk '/^org\.dualmind\.loopbackqa\.LoopbackBrowserQa(Module)?( -> |$)/ || /^-keep class org\.dualmind\.loopbackqa\./' "$file"
+          done
       - name: Verify APK signatures, package and QA class isolation
         shell: bash
         run: |

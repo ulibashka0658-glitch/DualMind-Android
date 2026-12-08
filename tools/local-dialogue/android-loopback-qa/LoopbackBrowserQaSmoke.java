@@ -37,10 +37,11 @@ class LoopbackBrowserQaSmoke {
     static void verifySession(HttpClient http) throws Exception {
         try (LoopbackBrowserQa.Session session = new LoopbackBrowserQa.Session()) {
             require(!session.finish());
-            URI expired = session.start(120);
+            URI expired = session.start(1500);
+            require(get(http, expired).statusCode() == 200);
             try (Socket partial = new Socket("127.0.0.1", expired.getPort())) {
                 send(partial, "GET /auth/callback?");
-                partial.setSoTimeout(1500);
+                partial.setSoTimeout(3500);
                 require(partial.getInputStream().read() == -1);
             }
             refusesStart(session);
