@@ -5,6 +5,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { createChatGptIdentityLedger } from "../../context/language-model/chatgpt-identity-ledger.ts";
 
 const identity = subject => ({ issuer: "https://fixture.invalid", clientId: "test-client", subject });
@@ -141,7 +143,7 @@ test("writer contention rejects distinctly from a stale revision without retryin
   }
 });
 
-test("verified callback reaches the ledger, but denied or superseded attempts do not publish", async t => {
+function loadOAuthFixtureModules() {
   // Node's strip-types loader requires explicit extensions; keep Metro's imports untouched.
   const urls = new Map();
   for (const name of ["chatgpt-oauth-attempt", "chatgpt-oauth-exchange-request", "chatgpt-oauth-identity", "chatgpt-oauth-finish"]) {
@@ -152,6 +154,11 @@ test("verified callback reaches the ledger, but denied or superseded attempts do
     });
     urls.set(name, "data:text/javascript;base64," + Buffer.from(js).toString("base64"));
   }
+  return urls;
+}
+
+test("verified callback reaches the ledger, but denied or superseded attempts do not publish", async t => {
+  const urls = loadOAuthFixtureModules();
   const { createChatGptOAuthAttempt } = await import(urls.get("chatgpt-oauth-attempt"));
   const { finishChatGptPlanIdentity } = await import(urls.get("chatgpt-oauth-finish"));
   const { main } = await fixture(t);
@@ -197,4 +204,54 @@ test("verified callback reaches the ledger, but denied or superseded attempts do
   assert.equal(await main.cancel(rejected.revision), true);
   assert.equal(requests, 2);
   assert.equal((await main.read()).subject, "B");
+});
+
+test("a local HTTP return consumes only the matching sign-in attempt", { timeout: 5000 }, async () => {
+  const { createChatGptOAuthAttempt } = await import(loadOAuthFixtureModules().get("chatgpt-oauth-attempt"));
+  let seed = 0;
+  const attempt = createChatGptOAuthAttempt({
+    random32: () => new Uint8Array(32).fill(++seed),
+    sha256: async () => new Uint8Array(32).fill(5),
+  }, () => 0);
+  let authority;
+  let accepted = 0;
+  const server = createServer((request, response) => {
+    response.setHeader("Cache-Control", "no-store");
+    if (request.method !== "GET" || request.headers.host !== authority ||
+        !request.url?.startsWith("/auth/callback?")) {
+      response.writeHead(400).end("Not accepted");
+      return;
+    }
+    try {
+      // Only a fixed origin is used, and callback data is never reflected.
+      attempt.complete("http://" + authority + request.url);
+      accepted++;
+      response.writeHead(200).end("Return received");
+    } catch {
+      response.writeHead(400).end("Not accepted");
+    }
+  });
+  const ready = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  try {
+    await ready;
+    const address = server.address();
+    assert.equal(address.address, "127.0.0.1");
+    authority = "127.0.0.1:" + address.port;
+    const started = await attempt.begin(address.port, { kind: "register" });
+    const suffix = "&code=fixture-code&client_id=oaiapp_fixture";
+    const good = started.redirectUri + "?state=" + started.state + suffix;
+    const visit = async url => {
+      const result = await fetch(url, { signal: AbortSignal.timeout(1000), redirect: "error" });
+      return { status: result.status, cache: result.headers.get("cache-control"), page: await result.text() };
+    };
+    assert.equal((await visit(started.redirectUri + "?state=incorrect" + suffix)).status, 400);
+    assert.deepEqual(await visit(good), { status: 200, cache: "no-store", page: "Return received" });
+    assert.equal((await visit(good)).status, 400);
+    assert.equal(accepted, 1);
+  } finally {
+    const closed = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    server.closeAllConnections();
+    await closed;
+  }
 });
