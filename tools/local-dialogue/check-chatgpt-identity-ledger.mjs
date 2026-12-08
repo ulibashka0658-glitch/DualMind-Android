@@ -103,3 +103,39 @@ test("reopening a file preserves the verified identity but recovery invalidates 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("writer contention rejects distinctly from a stale revision without retrying", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "dualmind-ledger-busy-"));
+  const file = join(dir, "identity-test.sqlite");
+  let owner, contender, locked = false;
+  try {
+    owner = new DatabaseSync(file);
+    contender = new DatabaseSync(file);
+    contender.exec("PRAGMA busy_timeout = 0");
+    const previous = await createChatGptIdentityLedger(connection(owner));
+    let writes = 0;
+    const competing = await createChatGptIdentityLedger(connection(contender, async () => { writes++; }));
+    const first = await previous.begin();
+    assert.equal(await previous.commit(first, identity("previous")), true);
+    const pending = await competing.begin();
+
+    owner.exec("BEGIN IMMEDIATE");
+    locked = true;
+    const isBusy = error => error?.errcode === 5;
+    await assert.rejects(competing.commit(pending, identity("blocked")), isBusy);
+    await assert.rejects(competing.cancel(pending), isBusy);
+    assert.equal(writes, 2);
+    owner.exec("ROLLBACK");
+    locked = false;
+
+    assert.equal((await competing.read()).subject, "previous");
+    assert.equal(await competing.cancel(pending), true);
+    assert.equal(await competing.commit(pending, identity("stale")), false);
+    assert.equal((await competing.read()).subject, "previous");
+  } finally {
+    if (locked) owner.exec("ROLLBACK");
+    contender?.close();
+    owner?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

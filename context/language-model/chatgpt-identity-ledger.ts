@@ -2,6 +2,8 @@
  * Isolated SQLite prototype for verified sign-in metadata, not OAuth tokens.
  * The caller supplies a dedicated DB and awaits begin/cancel at the transition.
  * A write linearizes at its SQL statement, not at Promise resolution.
+ * False means a successful SQL statement matched no pending revision. Database
+ * errors (including SQLITE_BUSY) reject; this adapter never retries writes.
  */
 type SqlValue = string | number;
 type Identity = { issuer: string; clientId: string; subject: string };
