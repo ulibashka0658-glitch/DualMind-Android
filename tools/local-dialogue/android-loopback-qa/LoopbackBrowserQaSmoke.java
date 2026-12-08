@@ -1,4 +1,8 @@
 import java.net.URI;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.net.http.*;
 import java.time.Duration;
 import java.util.regex.*;
@@ -7,6 +11,22 @@ class LoopbackBrowserQaSmoke {
     static void require(boolean good) { if (!good) throw new AssertionError("Browser fixture check failed"); }
     static HttpResponse<String> get(HttpClient http, URI uri) throws Exception {
         return http.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+    static void awaitActive(LoopbackBrowserQa qa) throws Exception {
+        long until = System.nanoTime() + 1_000_000_000L;
+        while (!qa.hasActiveConnection() && System.nanoTime() < until) Thread.sleep(2);
+        require(qa.hasActiveConnection());
+    }
+    static void send(Socket socket, String request) throws Exception {
+        socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+        socket.getOutputStream().flush();
+    }
+    static String raw(URI uri, String headers) throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", uri.getPort())) {
+            socket.setSoTimeout(1500);
+            send(socket, "GET " + uri.getRawPath() + "?" + uri.getRawQuery() + " HTTP/1.1\r\n" + headers + "\r\n");
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+        }
     }
     public static void main(String[] args) throws Exception {
         HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
@@ -20,7 +40,17 @@ class LoopbackBrowserQaSmoke {
             require(link.find());
             require(get(http, qa.start().resolve("/auth/callback?qa_state=wrong")).statusCode() == 400 && !qa.returned());
             URI callback = qa.start().resolve(link.group(1));
-            require(get(http, callback).statusCode() == 200 && qa.returned());
+            require(raw(callback, "Host: wrong\r\n").startsWith("HTTP/1.1 400"));
+            require(raw(callback, "Host: " + callback.getAuthority() + "\r\nHost: " + callback.getAuthority()
+                    + "\r\n").startsWith("HTTP/1.1 400"));
+            require(http.send(HttpRequest.newBuilder(callback).timeout(Duration.ofSeconds(2))
+                    .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.discarding())
+                    .statusCode() == 400);
+            HttpRequest hit = HttpRequest.newBuilder(callback).timeout(Duration.ofSeconds(2)).GET().build();
+            CompletableFuture<HttpResponse<Void>> first = http.sendAsync(hit, HttpResponse.BodyHandlers.discarding());
+            CompletableFuture<HttpResponse<Void>> second = http.sendAsync(hit, HttpResponse.BodyHandlers.discarding());
+            int a = first.get(2, TimeUnit.SECONDS).statusCode(), b = second.get(2, TimeUnit.SECONDS).statusCode();
+            require(((a == 200 && b == 400) || (a == 400 && b == 200)) && qa.returned());
             require(get(http, callback).statusCode() == 400);
         }
         try (LoopbackBrowserQa expiring = new LoopbackBrowserQa(120)) {
@@ -28,6 +58,23 @@ class LoopbackBrowserQaSmoke {
             while (!expiring.isClosed() && System.nanoTime() < until) Thread.sleep(10);
             require(expiring.isClosed() && !expiring.returned());
         }
-        System.out.println("PASS: loopback, one-time return, and expiry");
+        try (LoopbackBrowserQa closing = new LoopbackBrowserQa(7000);
+             Socket partial = new Socket("127.0.0.1", closing.start().getPort())) {
+            send(partial, "GET /auth/callback?");
+            awaitActive(closing);
+            long start = System.nanoTime();
+            closing.close();
+            require(System.nanoTime() - start < 1_000_000_000L);
+            require(closing.isClosed() && !closing.returned());
+        }
+        try (LoopbackBrowserQa expiring = new LoopbackBrowserQa(500);
+             Socket partial = new Socket("127.0.0.1", expiring.start().getPort())) {
+            send(partial, "GET /auth/callback?");
+            awaitActive(expiring);
+            partial.setSoTimeout(1500);
+            require(partial.getInputStream().read() == -1);
+            require(!expiring.returned());
+        }
+        System.out.println("PASS: loopback, one-time return, invalid HTTP, blocked headers, expiry and close");
     }
 }

@@ -3,13 +3,14 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 // Synthetic browser QA only. No OAuth code, tokens, external requests or Android wiring.
 final class LoopbackBrowserQa implements AutoCloseable {
     private static final int MAX_BYTES = 4096, MAX_REQUESTS = 12;
     private final ServerSocket server = new ServerSocket();
-    private final AtomicBoolean returned = new AtomicBoolean();
+    private final Object lifecycle = new Object();
+    private Socket active;
+    private boolean closing, didReturn;
     private final String state, host;
     private final long deadline;
     private final Thread worker;
@@ -34,7 +35,8 @@ final class LoopbackBrowserQa implements AutoCloseable {
     }
 
     URI start() { return URI.create("http://" + host + "/qa-start/" + state); }
-    boolean returned() { return returned.get(); }
+    boolean returned() { synchronized (lifecycle) { return didReturn; } }
+    boolean hasActiveConnection() { synchronized (lifecycle) { return active != null; } }
     boolean isClosed() { return server.isClosed(); }
 
     private static int remaining(long end) throws SocketTimeoutException {
@@ -48,11 +50,16 @@ final class LoopbackBrowserQa implements AutoCloseable {
             for (int i = 0; i < MAX_REQUESTS; i++) {
                 server.setSoTimeout(remaining(deadline));
                 try (Socket socket = server.accept()) {
+                    synchronized (lifecycle) {
+                        if (closing) return;
+                        active = socket;
+                    }
                     try { handle(socket); } catch (IOException ignored) { /* Test client left. */ }
+                    finally { synchronized (lifecycle) { active = null; } }
                 }
             }
         } catch (IOException ignored) { /* Closed or expired. */ }
-        finally { try { server.close(); } catch (IOException ignored) {} }
+        finally { try { stopSockets(); } catch (IOException ignored) {} }
     }
 
     private void handle(Socket socket) throws IOException {
@@ -82,10 +89,26 @@ final class LoopbackBrowserQa implements AutoCloseable {
             reply(socket, true, "<!doctype html><title>DualMind QA</title><a href=\"/auth/callback?qa_state="
                     + state + "\">Return to test</a>");
         } else if (lines[0].equals("GET /auth/callback?qa_state=" + state + " HTTP/1.1")
-                && returned.compareAndSet(false, true)) {
+                && acceptReturn()) {
             reply(socket, true, "Return received. Go back to DualMind QA.");
         } else {
             reply(socket, false, "Not accepted");
+        }
+    }
+
+    private boolean acceptReturn() {
+        synchronized (lifecycle) {
+            if (closing || didReturn || deadline - System.nanoTime() <= 0) return false;
+            didReturn = true;
+            return true;
+        }
+    }
+
+    private void stopSockets() throws IOException {
+        synchronized (lifecycle) {
+            closing = true;
+            try { server.close(); }
+            finally { if (active != null) active.close(); }
         }
     }
 
@@ -102,7 +125,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
     }
 
     @Override public void close() throws IOException {
-        server.close();
+        stopSockets();
         try { worker.join(2200); }
         catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new IOException(error); }
         if (worker.isAlive()) throw new IOException("Fixture worker did not stop");
