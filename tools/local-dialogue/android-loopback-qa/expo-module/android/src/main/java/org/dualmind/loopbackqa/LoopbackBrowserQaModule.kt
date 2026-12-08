@@ -27,9 +27,14 @@ class LoopbackBrowserQaModule : Module() {
       synchronized(lock) {
         requireQa()
         check(fixture == null) { "A loopback browser check already exists" }
-        LoopbackBrowserQa(20_000).let { opened ->
+        val opened = LoopbackBrowserQa(20_000)
+        try {
+          val startUrl = opened.start().toString()
           fixture = opened
-          opened.start().toString()
+          startUrl
+        } catch (error: Exception) {
+          runCatching { opened.close() }
+          throw error
         }
       }
     }

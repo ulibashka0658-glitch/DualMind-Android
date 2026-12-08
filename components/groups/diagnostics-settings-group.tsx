@@ -2,12 +2,14 @@ import { useUiLanguage, translateUi } from "@/context/ui-language";
 import { useLLM, useSystem } from "@/context";
 import { isExpoLoopbackDiagnosticEnabled } from "@/context/language-model/expo-loopback-availability";
 import * as Application from "expo-application";
+import { requireOptionalNativeModule } from "expo";
+import { launchLoopbackBrowserQa, type LoopbackBrowserQaBridge } from "@/context/language-model/loopback-browser-qa-launch";
 import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import * as Network from "expo-network";
 import { getLogs, subscribeLogs } from "@/utilities/logger";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Alert, AppState, Platform, Pressable, Share, StyleSheet, Text, View } from "react-native";
+import { Alert, AppState, Linking, Platform, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { createControlDispatcher } from "@/utils/dualmind-control-dispatcher";
 import { createSingleUseStatusGrant } from "@/utils/dualmind-status-grant";
@@ -41,6 +43,15 @@ export default function DiagnosticsSettingsGroup() {
   const browserCheckEnabled = Application.applicationId === "com.danemadsen.maid.qa";
   const ledgerCheckEnabled = Platform.OS === "android" && browserCheckEnabled;
   const ledgerPresentation = useRef(0);
+  const localBrowserOwner = useRef<object>({});
+  const localBrowser = useRef<LoopbackBrowserQaBridge | null>(null);
+  const [localBrowserPending, setLocalBrowserPending] = useState(false);
+  useEffect(() => () => {
+    localBrowserOwner.current = {};
+    const bridge = localBrowser.current;
+    localBrowser.current = null;
+    if (bridge) void bridge.finish().catch(() => undefined);
+  }, []);
   useLayoutEffect(() => {
     if (!browserCheckEnabled) return;
     const subscription = AppState.addEventListener("change", state => {
@@ -183,6 +194,44 @@ export default function DiagnosticsSettingsGroup() {
     } finally {
       sharing.current = false;
       setBusy(false);
+    }
+  };
+
+  const runLocalBrowserPortCheck = async () => {
+    if (!ledgerCheckEnabled || sharing.current || AppState.currentState !== "active") return;
+    const owner = localBrowserOwner.current;
+    const live = () => localBrowserOwner.current === owner;
+    sharing.current = true;
+    setBusy(true);
+    try {
+      if (localBrowser.current) {
+        const bridge = localBrowser.current;
+        localBrowser.current = null;
+        setLocalBrowserPending(false);
+        const returned = await bridge.finish();
+        if (live()) Alert.alert(
+          t("Возврат на локальный порт", "Return to local port"),
+          returned ? t("Тестовый возврат принят.", "Test return received.")
+            : t("Тестовый возврат не получен.", "No test return received."),
+        );
+        return;
+      }
+      const bridge = requireOptionalNativeModule<LoopbackBrowserQaBridge>("DualMindLoopbackBrowserQA");
+      if (!bridge) throw new Error("Local test not included");
+      await launchLoopbackBrowserQa(bridge, url => Linking.openURL(url), live);
+      if (!live()) {
+        await bridge.finish();
+        return;
+      }
+      localBrowser.current = bridge;
+      setLocalBrowserPending(true);
+    } catch {
+      if (live()) Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
+    } finally {
+      if (live()) {
+        sharing.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -473,6 +522,13 @@ export default function DiagnosticsSettingsGroup() {
           {browserCheckEnabled && (
             <Pressable accessibilityRole="button" disabled={busy} onPress={runStatusGrantCheck} style={styles.button}>
               <Text style={styles.buttonText}>{t("Проверить локальное разрешение", "Check local status permission")}</Text>
+            </Pressable>
+          )}
+          {ledgerCheckEnabled && (
+            <Pressable accessibilityRole="button" disabled={busy} onPress={runLocalBrowserPortCheck} style={styles.button}>
+              <Text style={styles.buttonText}>{localBrowserPending
+                ? t("Проверить возврат и закрыть тест", "Check return and close test")
+                : t("Открыть локальный тест в браузере", "Open local test in browser")}</Text>
             </Pressable>
           )}
           {ledgerCheckEnabled && (
