@@ -4,6 +4,7 @@ import { isExpoLoopbackDiagnosticEnabled } from "@/context/language-model/expo-l
 import * as Application from "expo-application";
 import { requireOptionalNativeModule } from "expo";
 import { launchLoopbackBrowserQa, type LoopbackBrowserQaBridge } from "@/context/language-model/loopback-browser-qa-launch";
+import { runLoopbackCallbackQaCheck, type LoopbackCallbackQaBridge } from "@/context/language-model/loopback-callback-qa-check";
 import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import * as Network from "expo-network";
@@ -229,6 +230,32 @@ export default function DiagnosticsSettingsGroup() {
       if (live()) Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
     } finally {
       if (live()) {
+        sharing.current = false;
+        setBusy(false);
+      }
+    }
+  };
+
+  const runCallbackQa = async () => {
+    if (!ledgerCheckEnabled || sharing.current || localBrowser.current || AppState.currentState !== "active") return;
+    const owner = localBrowserOwner.current;
+    const presentation = ledgerPresentation.current;
+    const mounted = () => localBrowserOwner.current === owner;
+    const canPresent = () => mounted() && ledgerPresentation.current === presentation && AppState.currentState === "active";
+    sharing.current = true;
+    setBusy(true);
+    try {
+      const result = await runLoopbackCallbackQaCheck(ledgerCheckEnabled, canPresent,
+        () => requireOptionalNativeModule<LoopbackCallbackQaBridge>("DualMindLoopbackBrowserQA"));
+      if (!result || !canPresent()) return;
+      const message = result === "passed"
+        ? t("Синтетический возврат принят один раз. Вход не выполнялся.", "Synthetic callback received once. No sign-in attempted.")
+        : result === "unavailable"
+          ? t("Эта QA-сборка не содержит самопроверку.", "This QA build does not include the self-check.")
+          : t("Самопроверка не пройдена.", "Self-check failed.");
+      Alert.alert(t("Самопроверка локального возврата", "Local callback self-check"), message);
+    } finally {
+      if (mounted()) {
         sharing.current = false;
         setBusy(false);
       }
@@ -529,6 +556,11 @@ export default function DiagnosticsSettingsGroup() {
               <Text style={styles.buttonText}>{localBrowserPending
                 ? t("Проверить возврат и закрыть тест", "Check return and close test")
                 : t("Открыть локальный тест в браузере", "Open local test in browser")}</Text>
+            </Pressable>
+          )}
+          {ledgerCheckEnabled && (
+            <Pressable accessibilityRole="button" disabled={busy || localBrowserPending} onPress={runCallbackQa} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Самопроверка локального возврата", "Local callback self-check")}</Text>
             </Pressable>
           )}
           {ledgerCheckEnabled && (
