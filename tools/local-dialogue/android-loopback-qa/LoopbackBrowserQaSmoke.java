@@ -73,6 +73,7 @@ class LoopbackBrowserQaSmoke {
         System.out.println("PASS: session expiry, retry, single collection and destroy");
     }
     public static void main(String[] args) throws Exception {
+        LoopbackCallbackRequestSmoke.run();
         HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(1)).build();
         try (LoopbackBrowserQa qa = new LoopbackBrowserQa(7000)) {
