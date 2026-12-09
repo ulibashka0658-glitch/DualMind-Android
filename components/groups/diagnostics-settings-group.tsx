@@ -3,13 +3,14 @@ import { useLLM, useSystem } from "@/context";
 import { isExpoLoopbackDiagnosticEnabled } from "@/context/language-model/expo-loopback-availability";
 import * as Application from "expo-application";
 import { requireOptionalNativeModule } from "expo";
+import { useFocusEffect } from "expo-router";
 import { launchLoopbackBrowserQa, type LoopbackBrowserQaBridge } from "@/context/language-model/loopback-browser-qa-launch";
 import { runLoopbackCallbackQaCheck, type LoopbackCallbackQaBridge } from "@/context/language-model/loopback-callback-qa-check";
 import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import * as Network from "expo-network";
 import { getLogs, subscribeLogs } from "@/utilities/logger";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AppState, Linking, Platform, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { createControlDispatcher } from "@/utils/dualmind-control-dispatcher";
@@ -46,6 +47,14 @@ export default function DiagnosticsSettingsGroup() {
   const ledgerPresentation = useRef(0);
   const localBrowserOwner = useRef<object>({});
   const callbackAbort = useRef<AbortController | null>(null);
+  const callbackScreenFocused = useRef(false);
+  useFocusEffect(useCallback(() => {
+    callbackScreenFocused.current = true;
+    return () => {
+      callbackScreenFocused.current = false;
+      callbackAbort.current?.abort();
+    };
+  }, []));
   const localBrowser = useRef<LoopbackBrowserQaBridge | null>(null);
   const [localBrowserPending, setLocalBrowserPending] = useState(false);
   useEffect(() => () => {
@@ -240,11 +249,13 @@ export default function DiagnosticsSettingsGroup() {
   };
 
   const runCallbackQa = async () => {
-    if (!ledgerCheckEnabled || sharing.current || localBrowser.current || AppState.currentState !== "active") return;
+    if (!ledgerCheckEnabled || !callbackScreenFocused.current || sharing.current || localBrowser.current ||
+        AppState.currentState !== "active") return;
     const owner = localBrowserOwner.current;
     const presentation = ledgerPresentation.current;
     const mounted = () => localBrowserOwner.current === owner;
-    const canPresent = () => mounted() && ledgerPresentation.current === presentation && AppState.currentState === "active";
+    const canPresent = () => mounted() && callbackScreenFocused.current &&
+      ledgerPresentation.current === presentation && AppState.currentState === "active";
     const abort = new AbortController();
     callbackAbort.current = abort;
     sharing.current = true;
