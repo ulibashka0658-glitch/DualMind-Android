@@ -215,19 +215,26 @@ test("a dialog failure releases the QA check and a stale callback cannot cancel 
 test("losing route focus cancels a callback check without unmounting", async () => {
   mockApplicationId = "com.danemadsen.maid.qa";
   jest.replaceProperty(Platform, "OS", "android");
-  jest.replaceProperty(AppState, "currentState", "active");
-  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
-  const run = jest.mocked(runLoopbackCallbackQaCheck);
-  let deliver!: (value: "passed") => void;
-  run.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
-  const screen = render(<DiagnosticsSettingsGroup screenFocused />);
-  fireEvent.press(screen.getByText("Expand"));
-  fireEvent.press(screen.getByText("Local callback self-check"));
-  expect(run).toHaveBeenCalledTimes(1);
-  const signal = run.mock.calls[0][3];
-  expect(signal.aborted).toBe(false);
-  screen.rerender(<DiagnosticsSettingsGroup screenFocused={false} />);
-  expect(signal.aborted).toBe(true);
-  await act(async () => { deliver("passed"); });
-  expect(alert).not.toHaveBeenCalled();
+  // The Jest native shim exposes a function as currentState; replaceProperty refuses it.
+  const currentState = Object.getOwnPropertyDescriptor(AppState, "currentState");
+  Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });
+  try {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    const run = jest.mocked(runLoopbackCallbackQaCheck);
+    let deliver!: (value: "passed") => void;
+    run.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+    const screen = render(<DiagnosticsSettingsGroup screenFocused />);
+    fireEvent.press(screen.getByText("Expand"));
+    fireEvent.press(screen.getByText("Local callback self-check"));
+    expect(run).toHaveBeenCalledTimes(1);
+    const signal = run.mock.calls[0][3];
+    expect(signal.aborted).toBe(false);
+    screen.rerender(<DiagnosticsSettingsGroup screenFocused={false} />);
+    expect(signal.aborted).toBe(true);
+    await act(async () => { deliver("passed"); });
+    expect(alert).not.toHaveBeenCalled();
+  } finally {
+    if (currentState) Object.defineProperty(AppState, "currentState", currentState);
+    else Reflect.deleteProperty(AppState, "currentState");
+  }
 });
