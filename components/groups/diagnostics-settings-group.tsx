@@ -45,6 +45,7 @@ export default function DiagnosticsSettingsGroup() {
   const ledgerCheckEnabled = Platform.OS === "android" && browserCheckEnabled;
   const ledgerPresentation = useRef(0);
   const localBrowserOwner = useRef<object>({});
+  const callbackAbort = useRef<AbortController | null>(null);
   const localBrowser = useRef<LoopbackBrowserQaBridge | null>(null);
   const [localBrowserPending, setLocalBrowserPending] = useState(false);
   useEffect(() => () => {
@@ -59,11 +60,13 @@ export default function DiagnosticsSettingsGroup() {
       if (state !== "active") {
         pendingStatusCheck.current = null;
         ledgerPresentation.current++;
+        callbackAbort.current?.abort();
       }
     });
     return () => {
       pendingStatusCheck.current = null;
       ledgerPresentation.current++;
+      callbackAbort.current?.abort();
       subscription.remove();
     };
   }, [browserCheckEnabled]);
@@ -242,12 +245,14 @@ export default function DiagnosticsSettingsGroup() {
     const presentation = ledgerPresentation.current;
     const mounted = () => localBrowserOwner.current === owner;
     const canPresent = () => mounted() && ledgerPresentation.current === presentation && AppState.currentState === "active";
+    const abort = new AbortController();
+    callbackAbort.current = abort;
     sharing.current = true;
     setBusy(true);
     try {
       const result = await runLoopbackCallbackQaCheck(ledgerCheckEnabled, canPresent,
-        () => requireOptionalNativeModule<LoopbackCallbackQaBridge>("DualMindLoopbackBrowserQA"));
-      if (!result || !canPresent()) return;
+        () => requireOptionalNativeModule<LoopbackCallbackQaBridge>("DualMindLoopbackBrowserQA"), abort.signal);
+      if (!result || abort.signal.aborted || !canPresent()) return;
       const message = result === "passed"
         ? t("Синтетический возврат принят один раз. Вход не выполнялся.", "Synthetic callback received once. No sign-in attempted.")
         : result === "unavailable"
@@ -255,6 +260,7 @@ export default function DiagnosticsSettingsGroup() {
           : t("Самопроверка не пройдена.", "Self-check failed.");
       Alert.alert(t("Самопроверка локального возврата", "Local callback self-check"), message);
     } finally {
+      if (callbackAbort.current === abort) callbackAbort.current = null;
       if (mounted()) {
         sharing.current = false;
         setBusy(false);
