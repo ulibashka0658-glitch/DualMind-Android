@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
@@ -18,23 +19,31 @@ const { collectChatGptPlanTextResponse } = await import("../../context/language-
 const { buildChatGptPlanRequestBody } = await import("../../context/language-model/chatgpt-plan-request-body.ts");
 hooks.deregister();
 
-const text = "Локальный тест 🌿";
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
-const delta = event({ type: "response.output_text.delta", sequence_number: 1, item_id: "msg_local",
-  output_index: 0, content_index: 0, delta: text });
-const completed = event({ type: "response.completed", sequence_number: 2, response: {
-  status: "completed", output: [{ type: "message", status: "completed", role: "assistant", id: "msg_local",
-    content: [{ type: "output_text", text }] }],
-} });
+const turnFrames = (text, id) => ({
+  delta: event({ type: "response.output_text.delta", sequence_number: 1, item_id: id,
+    output_index: 0, content_index: 0, delta: text }),
+  completed: event({ type: "response.completed", sequence_number: 2, response: {
+    status: "completed", output: [{ type: "message", status: "completed", role: "assistant", id,
+      content: [{ type: "output_text", text }] }],
+  } }),
+});
 
-test("bounded ChatGPT text: loopback POST, policy refusal, EOF and peer close", { timeout: 8000 }, async () => {
+test("bounded ChatGPT text: linked loopback POSTs, policy refusal, EOF and peer close", { timeout: 8000 }, async () => {
+  const marker = randomUUID();
+  const firstText = "Локальный тест 🌿 " + marker;
+  const followupText = "Повтор маркера: " + marker;
+  const userFollowup = { role: "user", content: "Повтори маркер из предыдущего ответа" };
+  const { delta, completed } = turnFrames(firstText, "msg_local");
   let markStarted, markClosed;
   const started = new Promise(resolve => { markStarted = resolve; });
   const closed = new Promise(resolve => { markClosed = resolve; });
   const requests = [];
+  let rejectedHistory = 0;
   const server = createServer(async (req, res) => {
     if (req.method !== "POST" || req.headers["content-type"] !== "application/json" ||
         req.headers.authorization || req.headers.cookie) return res.writeHead(400).end();
+    let body;
     try {
       const chunks = [];
       let size = 0;
@@ -43,9 +52,22 @@ test("bounded ChatGPT text: loopback POST, policy refusal, EOF and peer close", 
         if (size > 128 * 1024) return res.writeHead(413).end();
         chunks.push(chunk);
       }
-      requests.push({ path: req.url, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      requests.push({ path: req.url, body });
     } catch {
       return res.writeHead(400).end();
+    }
+    if (req.url === "/followup") {
+      const previous = Array.isArray(body?.input) ? body.input.at(-2) : undefined;
+      if (previous?.role !== "assistant" || previous.content !== firstText ||
+          Object.hasOwn(body, "previous_response_id")) {
+        rejectedHistory++;
+        return res.writeHead(422).end();
+      }
+      const frames = turnFrames(followupText, "msg_followup");
+      res.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
+      res.write(frames.delta);
+      return res.end(frames.completed);
     }
     res.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
     if (req.url === "/complete") { res.write(delta); return res.end(completed); }
@@ -94,10 +116,23 @@ test("bounded ChatGPT text: loopback POST, policy refusal, EOF and peer close", 
     await assert.rejects(run("/complete", preAborted.signal), { message: "ChatGPT text request cancelled" });
     assert.equal(opened, 0, "policy refusal and prior cancellation must not call fetch");
 
-    assert.equal(await run("/complete", active), text);
+    const firstAnswer = await run("/complete", active);
+    assert.equal(firstAnswer, firstText);
     assert.deepEqual(requests, [{ path: "/complete",
       body: { model: request.model, store: false, stream: true, input: request.messages },
     }]);
+    const messages = [...request.messages, { role: "assistant", content: firstAnswer }, userFollowup];
+    assert.equal(await run("/followup", active, { ...request, messages }), followupText);
+    assert.deepEqual(requests[1], { path: "/followup",
+      body: { model: request.model, store: false, stream: true, input: [
+        ...request.messages, { role: "assistant", content: firstText }, userFollowup,
+      ] },
+    });
+    // The test server will not complete the second turn when history loses the actual first result.
+    await assert.rejects(run("/followup", active, { ...request,
+      messages: [...request.messages, userFollowup],
+    }), { message: "ChatGPT text response unavailable" });
+    assert.equal(rejectedHistory, 1, "fixture must reject missing history");
     await assert.rejects(run("/eof", active),
       { message: "ChatGPT text response unavailable" });
     const abort = new AbortController();
@@ -112,7 +147,7 @@ test("bounded ChatGPT text: loopback POST, policy refusal, EOF and peer close", 
       timer.unref();
     })]);
     assert.equal(observed, true, "peer must close while response is still open");
-    assert.deepEqual(requests.map(({ path }) => path), ["/complete", "/eof", "/cancel"]);
+    assert.deepEqual(requests.map(({ path }) => path), ["/complete", "/followup", "/followup", "/eof", "/cancel"]);
   } finally {
     const stopped = once(server, "close");
     server.close();
