@@ -1,6 +1,12 @@
+import java.io.IOException;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 final class LoopbackCallbackLeaseSmoke {
     private static void require(boolean valid) {
@@ -23,7 +29,77 @@ final class LoopbackCallbackLeaseSmoke {
         throw new AssertionError("Second callback listener started");
     }
 
+    private static LoopbackCallbackLease.Handle compete(LoopbackCallbackLease lease, CountDownLatch start)
+            throws Exception {
+        require(start.await(2, TimeUnit.SECONDS));
+        try { return lease.start(7000, uri -> false); }
+        catch (IllegalStateException busy) { return null; }
+    }
+
+    private static void concurrentOwnership() throws Exception {
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try (LoopbackCallbackLease lease = new LoopbackCallbackLease()) {
+            CountDownLatch start = new CountDownLatch(1);
+            Future<LoopbackCallbackLease.Handle> x = threads.submit(() -> compete(lease, start));
+            Future<LoopbackCallbackLease.Handle> y = threads.submit(() -> compete(lease, start));
+            start.countDown();
+            LoopbackCallbackLease.Handle a = x.get(2, TimeUnit.SECONDS);
+            LoopbackCallbackLease.Handle b = y.get(2, TimeUnit.SECONDS);
+            require((a == null) != (b == null));
+            LoopbackCallbackLease.Handle active = a != null ? a : b;
+            CountDownLatch cancel = new CountDownLatch(1);
+            Future<Boolean> first = threads.submit(() -> {
+                require(cancel.await(2, TimeUnit.SECONDS));
+                return lease.cancel(active);
+            });
+            Future<Boolean> second = threads.submit(() -> {
+                require(cancel.await(2, TimeUnit.SECONDS));
+                return lease.cancel(active);
+            });
+            cancel.countDown();
+            require(first.get(3, TimeUnit.SECONDS) != second.get(3, TimeUnit.SECONDS));
+            LoopbackCallbackLease.Handle retry = lease.start(7000, uri -> false);
+            require(!lease.cancel(active) && lease.isListening(retry));
+        } finally {
+            threads.shutdownNow();
+        }
+    }
+
+    private static void failedCleanupBlocksRestart() throws Exception {
+        CountDownLatch validating = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (LoopbackCallbackLease lease = new LoopbackCallbackLease()) {
+            LoopbackCallbackLease.Handle handle = lease.start(7000, uri -> {
+                validating.countDown();
+                try { release.await(4, TimeUnit.SECONDS); }
+                catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+                return false;
+            });
+            try (Socket client = new Socket("127.0.0.1", handle.port)) {
+                String request = "GET /auth/callback?state=synthetic HTTP/1.1\r\nHost: 127.0.0.1:"
+                        + handle.port + "\r\n\r\n";
+                client.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+                require(validating.await(2, TimeUnit.SECONDS));
+                Thread.currentThread().interrupt();
+                try {
+                    lease.cancel(handle);
+                    throw new AssertionError("Interrupted socket cleanup reported success");
+                } catch (IOException expected) {
+                    require(expected.getCause() instanceof InterruptedException);
+                } finally {
+                    Thread.interrupted();
+                    release.countDown();
+                }
+                refusesStart(lease);
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
     static void run() throws Exception {
+        concurrentOwnership();
+        failedCleanupBlocksRestart();
         try (LoopbackCallbackLease lease = new LoopbackCallbackLease()) {
             LoopbackCallbackLease.Handle a = lease.start(7000, uri -> false);
             refusesStart(lease);
@@ -55,6 +131,6 @@ final class LoopbackCallbackLeaseSmoke {
             LoopbackCallbackLease.Handle next = lease.start(7000, uri -> false);
             require(!lease.cancel(expired) && lease.isListening(next) && lease.cancel(next));
         }
-        System.out.println("PASS: callback lease identity, stale cancel and collection, duplicate start, expiry cleanup and destroy");
+        System.out.println("PASS: callback lease identity, stale cancel and collection, duplicate start, expiry, concurrent ownership and failed cleanup");
     }
 }
