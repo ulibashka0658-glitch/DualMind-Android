@@ -224,3 +224,47 @@ test("cancelled text turn discards a late body while a new turn completes", { ti
     releaseLate(late);
   }
 });
+
+test("text runtime rejects permissive or missing UTF-8 codecs before send", async () => {
+  const request = {
+    model: "fixture-model",
+    grantedScopes: ["chatgpt.tokens.use.direct"],
+    requireServerOutputCap: false,
+    messages: [{ role: "user", content: "Я🌿" }],
+  };
+  const signal = new AbortController().signal;
+  const OriginalDecoder = globalThis.TextDecoder;
+  const OriginalEncoder = globalThis.TextEncoder;
+  let opens = 0;
+  const send = async () => {
+    opens++;
+    const frames = turnFrames("Я🌿", "msg_encoding");
+    return new Response(frames.delta + frames.completed, { headers: { "content-type": "text/event-stream" } });
+  };
+  const reject = () => assert.rejects(exchangeChatGptPlanTextTurn(request, send, signal),
+    { message: "ChatGPT text runtime unavailable" });
+  try {
+    globalThis.TextDecoder = class extends OriginalDecoder {
+      constructor(label, options) { super(label, { ...options, fatal: false }); }
+    };
+    await reject();
+    globalThis.TextDecoder = class extends OriginalDecoder {
+      decode(bytes) {
+        if (bytes[0] === 0xe2 && bytes.byteLength === 2) return "\ufffd";
+        return super.decode(bytes);
+      }
+    };
+    await reject();
+    globalThis.TextDecoder = undefined;
+    await reject();
+    globalThis.TextDecoder = OriginalDecoder;
+    globalThis.TextEncoder = undefined;
+    await reject();
+    assert.equal(opens, 0);
+  } finally {
+    globalThis.TextDecoder = OriginalDecoder;
+    globalThis.TextEncoder = OriginalEncoder;
+  }
+  assert.equal(await exchangeChatGptPlanTextTurn(request, send, signal), "Я🌿");
+  assert.equal(opens, 1);
+});
