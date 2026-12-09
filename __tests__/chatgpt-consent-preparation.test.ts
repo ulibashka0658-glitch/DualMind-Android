@@ -68,3 +68,23 @@ test("a native storage error stays private and releases the listener", async () 
   })).rejects.toThrow(/^ChatGPT consent could not be prepared$/);
   expect([calls.close, calls.random]).toEqual([1, 0]);
 });
+
+test("an invalid listener port cannot create a persisted installation ID", async () => {
+  for (const port of [0, 1023, 65536, 43219.1, NaN]) {
+    const { request, calls, load } = fixture();
+    await expect(prepareUserInitiatedChatGptConsent({
+      ...request, listener: { ...request.listener, port },
+    }, load)).rejects.toThrow("could not be prepared");
+    expect([calls.close, calls.random, calls.load]).toEqual([1, 0, 0]);
+  }
+});
+
+test("rejects a listener rebound while waiting for storage", async () => {
+  const { request, calls } = fixture();
+  const listener = { ...request.listener };
+  await expect(prepareUserInitiatedChatGptConsent({ ...request, listener }, async () => {
+    listener.port++;
+    return id;
+  })).rejects.toThrow("could not be prepared");
+  expect([calls.close, calls.random]).toEqual([1, 0]);
+});

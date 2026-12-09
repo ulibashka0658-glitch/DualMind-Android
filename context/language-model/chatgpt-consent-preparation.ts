@@ -19,6 +19,8 @@ export async function prepareUserInitiatedChatGptConsent(
   let onAbort: (() => void) | undefined;
   try {
     if (userInitiated !== true || signal.aborted || listener.address !== "127.0.0.1") throw new Error();
+    const port = listener.port;
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error();
     const cutoff = now() + STORAGE_DEADLINE_MS;
     const canceled = new Promise<never>((_, reject) => {
       onAbort = () => reject(new Error("ChatGPT consent preparation stopped"));
@@ -30,9 +32,11 @@ export async function prepareUserInitiatedChatGptConsent(
       return loadHostId();
     });
     const hostId = await Promise.race([load, canceled]);
-    if (signal.aborted || now() >= cutoff || !isChatGptPlanHostId(hostId)) throw new Error();
+    if (signal.aborted || now() >= cutoff || !isChatGptPlanHostId(hostId) ||
+        listener.address !== "127.0.0.1" || listener.port !== port) throw new Error();
     // The bound attempt owns listener cleanup from here, including on failure.
-    return prepareBoundChatGptPlanAttempt({ listener, signal, client, crypto, now, hostId });
+    const boundListener = { address: "127.0.0.1" as const, port, close: () => listener.close() };
+    return prepareBoundChatGptPlanAttempt({ listener: boundListener, signal, client, crypto, now, hostId });
   } catch {
     try { listener.close(); } catch { /* Do not expose native error details. */ }
     throw new Error("ChatGPT consent could not be prepared");
