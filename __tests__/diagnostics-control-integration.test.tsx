@@ -212,7 +212,7 @@ test("a dialog failure releases the QA check and a stale callback cannot cancel 
   expect(alert.mock.calls[2][1]).toBe("Synthetic status read. Access denied after close.");
 });
 
-test("losing route focus cancels a callback check without unmounting", async () => {
+test("route blur cancels and refocus allows a fresh callback check without unmounting", async () => {
   mockApplicationId = "com.danemadsen.maid.qa";
   jest.replaceProperty(Platform, "OS", "android");
   // The Jest native shim exposes a function as currentState; replaceProperty refuses it.
@@ -233,6 +233,17 @@ test("losing route focus cancels a callback check without unmounting", async () 
     expect(signal.aborted).toBe(true);
     await act(async () => { deliver("passed"); });
     expect(alert).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByText("Local callback self-check"));
+    expect(run).toHaveBeenCalledTimes(1);
+
+    screen.rerender(<DiagnosticsSettingsGroup screenFocused />);
+    run.mockResolvedValueOnce("passed");
+    fireEvent.press(screen.getByText("Local callback self-check"));
+    await waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+    expect(run).toHaveBeenCalledTimes(2);
+    const freshSignal = run.mock.calls[1][3];
+    expect(freshSignal).not.toBe(signal);
+    expect(freshSignal.aborted).toBe(false);
   } finally {
     if (currentState) Object.defineProperty(AppState, "currentState", currentState);
     else Reflect.deleteProperty(AppState, "currentState");
