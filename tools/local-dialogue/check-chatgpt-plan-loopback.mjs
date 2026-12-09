@@ -15,8 +15,7 @@ const hooks = registerHooks({
     return next(specifier, context);
   },
 });
-const { collectChatGptPlanTextResponse } = await import("../../context/language-model/chatgpt-plan-text-response.ts");
-const { buildChatGptPlanRequestBody } = await import("../../context/language-model/chatgpt-plan-request-body.ts");
+const { exchangeChatGptPlanTextTurn } = await import("../../context/language-model/chatgpt-plan-text-turn.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -97,16 +96,15 @@ test("bounded ChatGPT text: linked loopback POSTs, policy refusal, EOF and peer 
     };
     const active = new AbortController().signal;
     let opened = 0;
-    const run = async (path, signal, input = request) => {
-      const body = buildChatGptPlanRequestBody(input);
-      return collectChatGptPlanTextResponse(innerSignal => {
+    const run = (path, signal, input = request) =>
+      exchangeChatGptPlanTextTurn(input, (body, innerSignal) => {
         opened++;
+        assert.ok(innerSignal instanceof AbortSignal);
         return fetch(origin + path, {
           method: "POST", headers: { "content-type": "application/json" },
           signal: innerSignal, redirect: "error", body,
         });
       }, signal);
-    };
     await assert.rejects(run("/complete", active, { ...request, grantedScopes: [] }),
       { message: "ChatGPT plan scope unavailable" });
     await assert.rejects(run("/complete", active, { ...request, requireServerOutputCap: true }),
@@ -115,6 +113,13 @@ test("bounded ChatGPT text: linked loopback POSTs, policy refusal, EOF and peer 
     preAborted.abort();
     await assert.rejects(run("/complete", preAborted.signal), { message: "ChatGPT text request cancelled" });
     assert.equal(opened, 0, "policy refusal and prior cancellation must not call fetch");
+
+    let failedSends = 0;
+    await assert.rejects(exchangeChatGptPlanTextTurn(request, () => {
+      failedSends++;
+      throw new Error("fixture-private-detail");
+    }, active), { message: "ChatGPT text response unavailable" });
+    assert.equal(failedSends, 1, "transport exceptions must not trigger resends");
 
     const firstAnswer = await run("/complete", active);
     assert.equal(firstAnswer, firstText);
@@ -148,6 +153,7 @@ test("bounded ChatGPT text: linked loopback POSTs, policy refusal, EOF and peer 
     })]);
     assert.equal(observed, true, "peer must close while response is still open");
     assert.deepEqual(requests.map(({ path }) => path), ["/complete", "/followup", "/followup", "/eof", "/cancel"]);
+    assert.equal(opened, requests.length, "each POST must open transport exactly once");
   } finally {
     const stopped = once(server, "close");
     server.close();
