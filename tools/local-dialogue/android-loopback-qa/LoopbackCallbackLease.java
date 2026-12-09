@@ -3,7 +3,7 @@ import java.net.URI;
 import java.util.Objects;
 import java.util.function.Predicate;
 
-// Standalone ownership prototype. No Android bridge or real provider is connected.
+// Ownership for the synthetic QA listener. Validators must not block or call back into this class.
 final class LoopbackCallbackLease implements AutoCloseable {
     static final class Handle {
         final int port;
@@ -19,6 +19,10 @@ final class LoopbackCallbackLease implements AutoCloseable {
         listener = new LoopbackCallbackListener(lifetimeMs, Objects.requireNonNull(validate));
         owner = new Handle(listener.port());
         return owner;
+    }
+
+    synchronized boolean isListening(Handle handle) {
+        return handle != null && handle == owner && listener.isListening();
     }
 
     synchronized URI take(Handle handle) {

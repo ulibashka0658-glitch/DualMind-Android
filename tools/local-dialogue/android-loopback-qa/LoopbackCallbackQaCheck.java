@@ -9,35 +9,28 @@ import java.util.concurrent.TimeUnit;
 
 // Synthetic Android QA only: no browser, OAuth provider, tokens, or network beyond loopback.
 final class LoopbackCallbackQaCheck implements AutoCloseable {
-    private LoopbackCallbackListener active;
-    private boolean destroyed;
+    private final LoopbackCallbackLease lease = new LoopbackCallbackLease();
 
     boolean run() throws IOException, InterruptedException {
         String state = UUID.randomUUID().toString();
         String expected = "state=" + state + "&code=dualmind-qa";
-        final LoopbackCallbackListener listener;
-        synchronized (this) {
-            if (destroyed || active != null) return false;
-            listener = new LoopbackCallbackListener(7000, uri -> expected.equals(uri.getRawQuery()));
-            active = listener;
-        }
+        final LoopbackCallbackLease.Handle handle;
+        try { handle = lease.start(7000, uri -> expected.equals(uri.getRawQuery())); }
+        catch (IllegalStateException unavailable) { return false; }
         try {
-            int port = listener.port();
+            int port = handle.port;
             if (!request(port, "state=invalid&code=dualmind-qa").startsWith("HTTP/1.1 400")
-                    || !listener.isListening() || listener.take() != null) return false;
+                    || !lease.isListening(handle) || lease.take(handle) != null) return false;
             String response = request(port, expected);
             if (!response.startsWith("HTTP/1.1 200") || response.contains(expected)) return false;
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-            while (listener.isListening() && deadline - System.nanoTime() > 0) Thread.sleep(5);
-            synchronized (this) {
-                if (destroyed || listener.isListening()) return false;
-                URI accepted = listener.take();
-                return accepted != null && accepted.getPort() == port
-                        && expected.equals(accepted.getRawQuery()) && listener.take() == null;
-            }
+            while (lease.isListening(handle) && deadline - System.nanoTime() > 0) Thread.sleep(5);
+            if (lease.isListening(handle)) return false;
+            URI accepted = lease.take(handle);
+            return accepted != null && accepted.getPort() == port
+                    && expected.equals(accepted.getRawQuery()) && lease.take(handle) == null;
         } finally {
-            try { listener.close(); }
-            finally { synchronized (this) { if (active == listener) active = null; } }
+            lease.cancel(handle);
         }
     }
 
@@ -57,12 +50,5 @@ final class LoopbackCallbackQaCheck implements AutoCloseable {
         }
     }
 
-    @Override public void close() throws IOException {
-        final LoopbackCallbackListener current;
-        synchronized (this) {
-            destroyed = true;
-            current = active;
-        }
-        if (current != null) current.close();
-    }
+    @Override public void close() throws IOException { lease.close(); }
 }

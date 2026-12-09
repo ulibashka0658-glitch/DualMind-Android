@@ -45,6 +45,16 @@ final class LoopbackCallbackLeaseSmoke {
             lease.close();
             refusesStart(lease);
         }
-        System.out.println("PASS: callback lease identity, stale cancel and collection, duplicate start and destroy");
+        try (LoopbackCallbackLease lease = new LoopbackCallbackLease()) {
+            LoopbackCallbackLease.Handle expired = lease.start(100, uri -> false);
+            long limit = System.nanoTime() + 2_000_000_000L;
+            while (lease.isListening(expired) && System.nanoTime() < limit) Thread.sleep(5);
+            require(!lease.isListening(expired) && lease.take(expired) == null);
+            refusesStart(lease); // Expiry closes the socket; the caller still owns cleanup.
+            require(lease.cancel(expired));
+            LoopbackCallbackLease.Handle next = lease.start(7000, uri -> false);
+            require(!lease.cancel(expired) && lease.isListening(next) && lease.cancel(next));
+        }
+        System.out.println("PASS: callback lease identity, stale cancel and collection, duplicate start, expiry cleanup and destroy");
     }
 }

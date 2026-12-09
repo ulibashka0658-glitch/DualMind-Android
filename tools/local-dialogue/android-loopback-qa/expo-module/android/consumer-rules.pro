@@ -5,3 +5,5 @@
 -keep class org.dualmind.loopbackqa.LoopbackCallbackQaCheck { <init>(); boolean run(); }
 -keep class org.dualmind.loopbackqa.LoopbackCallbackListener { <init>(int, java.util.function.Predicate); }
 -keep class org.dualmind.loopbackqa.LoopbackCallbackRequest { java.net.URI parse(byte[], int); }
+-keep class org.dualmind.loopbackqa.LoopbackCallbackLease { *; }
+-keep class org.dualmind.loopbackqa.LoopbackCallbackLease$Handle { *; }
