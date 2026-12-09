@@ -75,6 +75,7 @@ class LoopbackBrowserQaSmoke {
     public static void main(String[] args) throws Exception {
         LoopbackCallbackRequestSmoke.run();
         LoopbackCallbackListenerSmoke.run();
+        LoopbackCallbackLeaseSmoke.run();
         try (LoopbackCallbackQaCheck check = new LoopbackCallbackQaCheck()) {
             require(check.run() && check.run());
             check.close();
