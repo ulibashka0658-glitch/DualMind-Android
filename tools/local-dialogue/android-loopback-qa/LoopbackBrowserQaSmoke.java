@@ -82,6 +82,20 @@ class LoopbackBrowserQaSmoke {
             require(!check.run());
         }
         System.out.println("PASS: native QA callback self-check, repeat and destroy");
+        try (LoopbackCallbackQaCheck check = new LoopbackCallbackQaCheck()) {
+            LoopbackCallbackQaCheck.Ticket a = check.reserve();
+            require(a != null && check.reserve() == null);
+            require(check.cancel(a) && !check.cancel(a));
+            LoopbackCallbackQaCheck.Ticket b = check.reserve();
+            require(b != null && b != a);
+            require(!check.run(a) && !check.cancel(a));
+            require(check.run(b) && !check.run(b) && !check.cancel(b));
+            LoopbackCallbackQaCheck.Ticket c = check.reserve();
+            require(c != null);
+            check.close();
+            require(!check.run(c) && !check.cancel(c) && check.reserve() == null);
+        }
+        System.out.println("PASS: QA reservation, cancel before dispatch, stale cleanup and destroy");
         HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(1)).build();
         try (LoopbackBrowserQa qa = new LoopbackBrowserQa(7000)) {

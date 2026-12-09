@@ -9,14 +9,56 @@ import java.util.concurrent.TimeUnit;
 
 // Synthetic Android QA only: no browser, OAuth provider, tokens, or network beyond loopback.
 final class LoopbackCallbackQaCheck implements AutoCloseable {
+    static final class Ticket {
+        private Ticket() {}
+    }
+
     private final LoopbackCallbackLease lease = new LoopbackCallbackLease();
+    private Ticket pending;
+    private LoopbackCallbackLease.Handle active;
+    private boolean destroyed;
+
+    // Reserve without opening the socket so cancellation can win before scheduled work starts.
+    synchronized Ticket reserve() {
+        if (destroyed || pending != null) return null;
+        pending = new Ticket();
+        return pending;
+    }
+
+    synchronized boolean cancel(Ticket ticket) throws IOException {
+        if (ticket == null || ticket != pending) return false;
+        final LoopbackCallbackLease.Handle handle = active;
+        pending = null;
+        active = null;
+        if (handle != null) {
+            try { lease.cancel(handle); }
+            catch (IOException | RuntimeException error) {
+                destroyed = true;
+                throw error;
+            }
+        }
+        return true;
+    }
 
     boolean run() throws IOException, InterruptedException {
+        final Ticket ticket = reserve();
+        return ticket != null && run(ticket);
+    }
+
+    boolean run(Ticket ticket) throws IOException, InterruptedException {
         String state = UUID.randomUUID().toString();
         String expected = "state=" + state + "&code=dualmind-qa";
         final LoopbackCallbackLease.Handle handle;
-        try { handle = lease.start(7000, uri -> expected.equals(uri.getRawQuery())); }
-        catch (IllegalStateException unavailable) { return false; }
+        synchronized (this) {
+            if (ticket == null || ticket != pending || active != null || destroyed) return false;
+            try {
+                handle = lease.start(7000, uri -> expected.equals(uri.getRawQuery()));
+                active = handle;
+            } catch (IOException | RuntimeException error) {
+                pending = null;
+                throw error;
+            }
+        }
         try {
             int port = handle.port;
             if (!request(port, "state=invalid&code=dualmind-qa").startsWith("HTTP/1.1 400")
@@ -30,7 +72,7 @@ final class LoopbackCallbackQaCheck implements AutoCloseable {
             return accepted != null && accepted.getPort() == port
                     && expected.equals(accepted.getRawQuery()) && lease.take(handle) == null;
         } finally {
-            lease.cancel(handle);
+            cancel(ticket);
         }
     }
 
@@ -50,5 +92,10 @@ final class LoopbackCallbackQaCheck implements AutoCloseable {
         }
     }
 
-    @Override public void close() throws IOException { lease.close(); }
+    @Override public synchronized void close() throws IOException {
+        destroyed = true;
+        pending = null;
+        active = null;
+        lease.close();
+    }
 }

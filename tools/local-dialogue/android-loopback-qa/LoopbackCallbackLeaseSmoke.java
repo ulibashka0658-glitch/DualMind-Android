@@ -7,6 +7,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class LoopbackCallbackLeaseSmoke {
     private static void require(boolean valid) {
@@ -66,10 +67,12 @@ final class LoopbackCallbackLeaseSmoke {
     }
 
     private static void failedCleanupBlocksRestart() throws Exception {
+        AtomicReference<Thread> worker = new AtomicReference<>();
         CountDownLatch validating = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         try (LoopbackCallbackLease lease = new LoopbackCallbackLease()) {
             LoopbackCallbackLease.Handle handle = lease.start(7000, uri -> {
+                worker.set(Thread.currentThread());
                 validating.countDown();
                 try { release.await(4, TimeUnit.SECONDS); }
                 catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
@@ -90,6 +93,10 @@ final class LoopbackCallbackLeaseSmoke {
                     Thread.interrupted();
                     release.countDown();
                 }
+                final Thread previousWorker = worker.get();
+                require(previousWorker != null);
+                previousWorker.join(2500);
+                require(!previousWorker.isAlive());
                 refusesStart(lease);
             } finally {
                 release.countDown();
