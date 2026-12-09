@@ -96,6 +96,34 @@ class LoopbackBrowserQaSmoke {
             require(!check.run(c) && !check.cancel(c) && check.reserve() == null);
         }
         System.out.println("PASS: QA reservation, cancel before dispatch, stale cleanup and destroy");
+        try (LoopbackCallbackQaCheck check = new LoopbackCallbackQaCheck()) {
+            java.util.concurrent.CountDownLatch between = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch resume = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+            LoopbackCallbackQaCheck.Ticket old = check.reserve();
+            require(old != null);
+            try {
+                java.util.concurrent.Future<Boolean> result = worker.submit(() -> check.run(old, () -> {
+                    between.countDown();
+                    try {
+                        require(resume.await(3, TimeUnit.SECONDS));
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(stopped);
+                    }
+                }));
+                require(between.await(2, TimeUnit.SECONDS));
+                require(check.cancel(old) && !check.cancel(old) && check.reserve() == null);
+                resume.countDown();
+                require(!result.get(3, TimeUnit.SECONDS));
+                LoopbackCallbackQaCheck.Ticket next = check.reserve();
+                require(next != null && !check.cancel(old) && check.run(next));
+            } finally {
+                resume.countDown();
+                worker.shutdownNow();
+            }
+        }
+        System.out.println("PASS: canceled QA probe drains before a fresh reservation");
         HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(1)).build();
         try (LoopbackBrowserQa qa = new LoopbackBrowserQa(7000)) {
