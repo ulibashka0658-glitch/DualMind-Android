@@ -3,14 +3,13 @@ import { useLLM, useSystem } from "@/context";
 import { isExpoLoopbackDiagnosticEnabled } from "@/context/language-model/expo-loopback-availability";
 import * as Application from "expo-application";
 import { requireOptionalNativeModule } from "expo";
-import { useFocusEffect } from "expo-router";
 import { launchLoopbackBrowserQa, type LoopbackBrowserQaBridge } from "@/context/language-model/loopback-browser-qa-launch";
 import { runLoopbackCallbackQaCheck, type LoopbackCallbackQaBridge } from "@/context/language-model/loopback-callback-qa-check";
 import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import * as Network from "expo-network";
 import { getLogs, subscribeLogs } from "@/utilities/logger";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AppState, Linking, Platform, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { createControlDispatcher } from "@/utils/dualmind-control-dispatcher";
@@ -35,7 +34,7 @@ function performanceSummary(logs: ReturnType<typeof getLogs>) {
  * Local-only diagnostic snapshot. No remote telemetry or background upload.
  * Sharing requires a user tap and Android's native share confirmation.
  */
-export default function DiagnosticsSettingsGroup() {
+export default function DiagnosticsSettingsGroup({ screenFocused = false }: { screenFocused?: boolean } = {}) {
   const { language } = useUiLanguage();
   const { colorScheme } = useSystem();
   const [busy, setBusy] = useState(false);
@@ -48,13 +47,14 @@ export default function DiagnosticsSettingsGroup() {
   const localBrowserOwner = useRef<object>({});
   const callbackAbort = useRef<AbortController | null>(null);
   const callbackScreenFocused = useRef(false);
-  useFocusEffect(useCallback(() => {
-    callbackScreenFocused.current = true;
+  useLayoutEffect(() => {
+    callbackScreenFocused.current = screenFocused;
+    if (!screenFocused) callbackAbort.current?.abort();
     return () => {
       callbackScreenFocused.current = false;
       callbackAbort.current?.abort();
     };
-  }, []));
+  }, [screenFocused]);
   const localBrowser = useRef<LoopbackBrowserQaBridge | null>(null);
   const [localBrowserPending, setLocalBrowserPending] = useState(false);
   useEffect(() => () => {

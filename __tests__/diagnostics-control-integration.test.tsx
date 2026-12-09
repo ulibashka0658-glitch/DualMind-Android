@@ -1,8 +1,13 @@
 import React from "react";
-import { Alert, AppState, Share, type AppStateStatus } from "react-native";
+import { Alert, AppState, Platform, Share, type AppStateStatus } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import DiagnosticsSettingsGroup from "../components/groups/diagnostics-settings-group";
+import { runLoopbackCallbackQaCheck } from "@/context/language-model/loopback-callback-qa-check";
+
+jest.mock("@/context/language-model/loopback-callback-qa-check", () => ({
+  runLoopbackCallbackQaCheck: jest.fn(),
+}));
 
 const mockSetModel = jest.fn();
 const mockStop = jest.fn(async () => {});
@@ -205,4 +210,24 @@ test("a dialog failure releases the QA check and a stale callback cannot cancel 
   expect(alert).toHaveBeenCalledTimes(2);
   alert.mock.calls[1][2]?.find(b => b.text === "Allow")?.onPress?.();
   expect(alert.mock.calls[2][1]).toBe("Synthetic status read. Access denied after close.");
+});
+
+test("losing route focus cancels a callback check without unmounting", async () => {
+  mockApplicationId = "com.danemadsen.maid.qa";
+  jest.replaceProperty(Platform, "OS", "android");
+  jest.replaceProperty(AppState, "currentState", "active");
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  const run = jest.mocked(runLoopbackCallbackQaCheck);
+  let deliver!: (value: "passed") => void;
+  run.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+  const screen = render(<DiagnosticsSettingsGroup screenFocused />);
+  fireEvent.press(screen.getByText("Expand"));
+  fireEvent.press(screen.getByText("Local callback self-check"));
+  expect(run).toHaveBeenCalledTimes(1);
+  const signal = run.mock.calls[0][3];
+  expect(signal.aborted).toBe(false);
+  screen.rerender(<DiagnosticsSettingsGroup screenFocused={false} />);
+  expect(signal.aborted).toBe(true);
+  await act(async () => { deliver("passed"); });
+  expect(alert).not.toHaveBeenCalled();
 });

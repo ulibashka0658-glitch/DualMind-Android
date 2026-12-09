@@ -7,6 +7,7 @@ import SystemSettingsGroup from "@/components/groups/system-settings-group";
 import ThemeSettingsGroup from "@/components/groups/theme-settings-group";
 import UserSettingsGroup from "@/components/groups/user-settings-group";
 import { useSystem } from "@/context";
+import { useIsFocused } from "expo-router";
 import { StyleSheet, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -14,6 +15,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 function Settings() {
   const { colorScheme } = useSystem();
   const insets = useSafeAreaInsets();
+  const focused = useIsFocused();
 
   const styles = StyleSheet.create({
     container: {
@@ -54,7 +56,7 @@ function Settings() {
       <View style={styles.divider} />
       <ThemeSettingsGroup />
       <View style={styles.divider} />
-      <DiagnosticsSettingsGroup />
+      <DiagnosticsSettingsGroup screenFocused={focused} />
       <View style={styles.divider} />
       <ClearButtons />
     </KeyboardAwareScrollView>
