@@ -161,3 +161,66 @@ test("bounded ChatGPT text: linked loopback POSTs, policy refusal, EOF and peer 
     await stopped;
   }
 });
+
+test("cancelled text turn discards a late body while a new turn completes", { timeout: 5000 }, async () => {
+  const request = {
+    model: "fixture-model",
+    grantedScopes: ["chatgpt.tokens.use.direct"],
+    requireServerOutputCap: false,
+    messages: [{ role: "user", content: "Локальный вопрос" }],
+  };
+  const cancel = new AbortController();
+  const frames = turnFrames("Новый ответ", "msg_fresh");
+  let releaseLate, markCancelled;
+  const waiting = new Promise(resolve => { releaseLate = resolve; });
+  const cancelledBody = new Promise(resolve => { markCancelled = resolve; });
+  let firstSignal;
+  let opens = 0;
+  let bodyCancels = 0;
+  const late = new Response(new ReadableStream({
+    cancel() { bodyCancels++; markCancelled(); },
+  }), { headers: { "content-type": "text/event-stream" } });
+  // This transport deliberately ignores abort and does not resolve until after the next turn.
+  const first = exchangeChatGptPlanTextTurn(request, (_body, signal) => {
+    firstSignal = signal;
+    opens++;
+    return waiting;
+  }, cancel.signal);
+  const rejected = assert.rejects(first, { message: "ChatGPT text request cancelled" });
+  // Observe rejection even if another assertion below fails first.
+  void rejected.catch(() => undefined);
+  const within = async (operation, label) => {
+    let timer;
+    try {
+      return await Promise.race([operation, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label)), 1000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    assert.equal(opens, 1);
+    cancel.abort();
+    await within(rejected, "abort waited for a transport that ignores its signal");
+    assert.equal(firstSignal.aborted, true);
+    assert.equal(bodyCancels, 0, "there is no response to release yet");
+
+    const next = await exchangeChatGptPlanTextTurn(request, async (_body, signal) => {
+      opens++;
+      assert.notEqual(signal, firstSignal);
+      assert.equal(signal.aborted, false);
+      return new Response(frames.delta + frames.completed, { headers: { "content-type": "text/event-stream" } });
+    }, new AbortController().signal);
+    assert.equal(next, "Новый ответ");
+
+    releaseLate(late);
+    await within(cancelledBody, "the discarded response body was not cancelled");
+    assert.equal(bodyCancels, 1);
+    assert.equal(late.bodyUsed, true);
+    assert.equal(opens, 2, "cancellation must not resubmit either turn");
+  } finally {
+    cancel.abort();
+    releaseLate(late);
+  }
+});
