@@ -59,3 +59,32 @@ test("accepts only canonical opaque UUIDv4 identifiers", () => {
     expect(isChatGptPlanHostId(value)).toBe(false);
   }
 });
+
+test("reuses the persisted ID after a write reports failure after committing", async () => {
+  let saved: string | null = null;
+  let writes = 0;
+  let draws = 0;
+  const load = createChatGptPlanHostIdLoader({
+    read: async () => saved,
+    write: async value => {
+      writes++;
+      saved = value;
+      throw new Error("storage reported an ambiguous outcome");
+    },
+    randomUUID: () => { draws++; return uuid; },
+  });
+  await expect(load()).rejects.toThrow("installation ID unavailable");
+  expect(await load()).toBe(id);
+  expect([writes, draws]).toEqual([1, 1]);
+});
+
+test("rejects malformed generator output before any write", async () => {
+  let writes = 0;
+  const load = createChatGptPlanHostIdLoader({
+    read: async () => null,
+    write: async () => { writes++; },
+    randomUUID: () => uuid.toUpperCase(),
+  });
+  await expect(load()).rejects.toThrow("installation ID unavailable");
+  expect(writes).toBe(0);
+});
