@@ -1,3 +1,4 @@
+import LocalTextQaButton from "./local-text-qa-button";
 import { useUiLanguage, translateUi } from "@/context/ui-language";
 import { useLLM, useSystem } from "@/context";
 import { getLocalTextQaRunner } from "@/context/language-model/chatgpt-plan-text-qa-entry";
@@ -611,9 +612,13 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
             </Pressable>
           )}
           {localTextQa && (
-            <Pressable testID="dualmind-local-text-check" accessibilityRole="button" disabled={busy || localBrowserPending} onPress={runLocalTextQa} style={styles.button}>
-              <Text style={styles.buttonText}>{t("Локальный текстовый тест", "Local text check")}</Text>
-            </Pressable>
+            <LocalTextQaButton
+              label={t("Локальный текстовый тест", "Local text check")}
+              disabled={busy || localBrowserPending}
+              onPress={runLocalTextQa}
+              buttonStyle={styles.button}
+              labelStyle={styles.buttonText}
+            />
           )}
           {ledgerCheckEnabled && (
             <Pressable accessibilityRole="button" disabled={busy} onPress={runLedgerCheck} style={styles.button}>

@@ -285,8 +285,12 @@ test.each(["blur", "background", "collapse"] as const)("local text QA suppresses
     mockRunTextQa.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
     const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
     const screen = render(<DiagnosticsSettingsGroup screenFocused />);
-    fireEvent.press(screen.getByText("Expand"));
-    fireEvent.press(screen.getByText("Local text check"));
+    fireEvent.press(screen.getByTestId("dualmind-diagnostics-toggle"));
+    const textButton = () => screen.getByTestId("dualmind-local-text-check");
+    expect(textButton()).toBeEnabled();
+    fireEvent.press(textButton());
+    expect(textButton()).toBeDisabled();
+    fireEvent.press(textButton());
     expect(mockRunTextQa).toHaveBeenCalledTimes(1);
     const signal = mockRunTextQa.mock.calls[0][0];
 
