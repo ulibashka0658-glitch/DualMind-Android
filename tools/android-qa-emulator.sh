@@ -80,7 +80,9 @@ adb -s "$serial" reverse tcp:18766 tcp:18766
 adb -s "$serial" shell am start -W -a android.intent.action.VIEW \
   -d 'dualmind-qa://settings' -p com.danemadsen.maid.qa
 if [[ -n "$mode" ]]; then
-  python -B tools/android_qa_emulator_smoke.py "$mode"
+  software_emulator=0
+  if [[ "$acceleration" == off ]]; then software_emulator=1; fi
+  DUALMIND_QA_SOFTWARE_EMULATOR="$software_emulator" python -B tools/android_qa_emulator_smoke.py "$mode"
 else
   python -B tools/android_qa_emulator_smoke.py
 fi

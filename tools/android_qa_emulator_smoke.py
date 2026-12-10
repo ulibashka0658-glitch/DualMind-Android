@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import os
 import re
 import subprocess
+from uuid import uuid4
 import sys
 import tempfile
 import time
@@ -92,17 +93,35 @@ def input_event(*args):
     adb("shell", "input", *args)
 
 
-def hierarchy():
+def hierarchy(*, dump_timeout=15):
     if PHONE:
         require_phone_screen()
-    path = f"/data/local/tmp/dualmind-qa-{os.getpid()}.xml"
+    path = f"/data/local/tmp/dualmind-qa-{os.getpid()}-{uuid4().hex}.xml"
     try:
-        adb("shell", "uiautomator", "dump", path)
+        adb("shell", "uiautomator", "dump", path, timeout=dump_timeout)
         if PHONE:
             require_phone_screen()
         return ET.fromstring(adb("exec-out", "cat", path))
     finally:
-        adb("shell", "rm", "-f", path)
+        try:
+            adb("shell", "rm", "-f", path, timeout=4)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            print(f"QA hierarchy cleanup failed: {type(error).__name__}", file=sys.stderr)
+
+
+def first_software_hierarchy():
+    # A cold start on TCG may starve UiAutomator even after am start -W.
+    # Retry only this read, never a tap or an HTTP request.
+    for attempt in range(1, 3):
+        try:
+            return hierarchy(dump_timeout=30)
+        except subprocess.TimeoutExpired as error:
+            if "uiautomator" not in error.cmd:
+                raise
+            if attempt == 2:
+                raise RuntimeError("Initial QA hierarchy timed out twice on the software emulator") from error
+            print("Initial QA hierarchy timed out; retrying once before any tap", flush=True)
+            time.sleep(2)
 
 
 def point(tree, labels):
@@ -126,13 +145,13 @@ def point(tree, labels):
     return None
 
 
-def find(labels):
+def find(labels, *, software_cold_start=False):
     dimensions = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
     if not dimensions:
         raise RuntimeError("Missing emulator viewport")
     width, height = map(int, dimensions[-1])
-    for _ in range(12):
-        tree = hierarchy()
+    for attempt in range(12):
+        tree = first_software_hierarchy() if software_cold_start and attempt == 0 else hierarchy()
         if not any(node.get("package") == QA for node in tree.iter("node")):
             time.sleep(1)
             continue
@@ -164,7 +183,7 @@ def check_emulator(*, text_turn=False):
             or adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"):
         raise RuntimeError("Refusing to run outside the isolated QA emulator")
     if text_turn:
-        check_text_turn()
+        check_text_turn(software_emulator=os.getenv("DUALMIND_QA_SOFTWARE_EMULATOR") == "1")
     else:
         check_provider()
 
@@ -254,8 +273,9 @@ def wait_fixture_line(read, event, timeout):
     raise RuntimeError(f"No {event!r} in local fixture log:\n{read()}")
 
 
-def check_text_turn():
-    input_event("tap", *map(str, find(DIAGNOSTICS)))
+def check_text_turn(*, software_emulator=False):
+    diagnostics = (find(DIAGNOSTICS, software_cold_start=True) if software_emulator else find(DIAGNOSTICS))
+    input_event("tap", *map(str, diagnostics))
     with text_fixture():
         input_event("tap", *map(str, find(TEXT_PROBE)))
         for _ in range(5):
