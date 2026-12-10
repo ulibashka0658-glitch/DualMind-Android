@@ -52,6 +52,15 @@ echo "Installing Android SDK packages ($image)"
 sdkmanager emulator "$image"
 echo "Creating isolated AVD"
 printf 'no\n' | avdmanager create avd --name dualmind-ci-smoke --package "$image"
+if [[ "$acceleration" == off && "$mode" == --text-turn ]]; then
+  # Reduce software rendering load without shrinking Android's logical UI width.
+  # Only the temporary AVD config is edited, never a connected device.
+  config="$ANDROID_AVD_HOME/dualmind-ci-smoke.avd/config.ini"
+  [[ -f "$config" && ! -L "$config" ]] || { echo "Missing isolated Android AVD config" >&2; exit 1; }
+  sed -i -E '/^hw\.lcd\.(width|height|density)[[:space:]]*=/d' "$config"
+  printf '%s\n' 'hw.lcd.width=540' 'hw.lcd.height=960' 'hw.lcd.density=213' >> "$config"
+  echo "Software UI AVD framebuffer configured: 540x960 at 213 dpi"
+fi
 echo "Starting Android emulator (acceleration=$acceleration, boot budget=${boot_budget}s)"
 "${emulator_env[@]}" "$ANDROID_HOME/emulator/emulator" -avd dualmind-ci-smoke -port 5554 -accel "$acceleration" \
   -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect "${emulator_args[@]}" >"$t/emulator.log" 2>&1 &
