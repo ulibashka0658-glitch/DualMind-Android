@@ -91,6 +91,7 @@ jobs:
             badging="$("$aapt" dump badging "$apk")"
             grep -Fq "package: name='$expected' " <<< "$badging"
             bash tools/verify-android-loopback-apk.sh "$dexdump" "$apk" "$DUALMIND_ANDROID_QA"
+            python3 -B tools/verify-apk-text-qa.py "$apk" "$DUALMIND_ANDROID_QA"
           done
       - uses: actions/upload-artifact@v4
         with:
