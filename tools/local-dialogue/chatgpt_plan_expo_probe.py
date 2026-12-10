@@ -32,8 +32,15 @@ class TextProbeHandler(ProbeHandler):
     hold_open = False
     peer_deadline = 6
 
+    def reject_request(self):
+        if not self.hold_open:
+            self.report("request-refused")
+        self.send_error(400)
+
     def do_POST(self):
         self.close_connection = True
+        if not self.hold_open:
+            self.report("request-seen")
         lengths = self.headers.get_all("Content-Length", [])
         if (self.path != "/completed" or len(lengths) != 1
                 or not lengths[0].isascii() or not lengths[0].isdecimal()
@@ -41,7 +48,7 @@ class TextProbeHandler(ProbeHandler):
                 or self.headers.get("Content-Type") != "application/json"
                 or any(name in self.headers for name in (
                     "Authorization", "Proxy-Authorization", "Cookie", "Transfer-Encoding"))):
-            self.send_error(400)
+            self.reject_request()
             return
         try:
             size = int(lengths[0])
@@ -50,10 +57,10 @@ class TextProbeHandler(ProbeHandler):
                 raise ValueError("Truncated request body")
             request = json.loads(body.decode("utf-8"), object_pairs_hook=unique_fields)
         except (UnicodeError, ValueError):
-            self.send_error(400)
+            self.reject_request()
             return
         if request != EXPECTED_REQUEST or request.get("store") is not False or request.get("stream") is not True:
-            self.send_error(400)
+            self.reject_request()
             return
 
         delta = event({

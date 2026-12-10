@@ -314,31 +314,68 @@ def transport_markers(log):
                       r"(started|completed|failed|guard-refused)\s*$", log, re.M)
 
 
+def transport_start_state(output):
+    if re.search(r"^\s*(?:Error|Exception|Failure|SecurityException)\b", output, re.I | re.M):
+        return "intent-error"
+    return "intent-issued" if re.search(r"^Starting: Intent\b", output, re.M) else "intent-unconfirmed"
+
+
+def transport_crash_state():
+    try:
+        log = adb("logcat", "-d", "-b", "crash", "-t", "90", timeout=4)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return "crash-buffer-unavailable"
+    hit = re.search(rf"\bProcess: {re.escape(QA)}, PID: [1-9][0-9]*\b", log)
+    return "qa-crash-observed" if hit else "no-qa-crash-marker"
+
+
+def transport_fixture_counts(log):
+    lines = log.splitlines()
+    return tuple(lines.count(f"local-text: {event}") for event in
+                 ("request-seen", "request-refused", "completed-frame-sent"))
+
+
 def check_text_transport():
     with text_fixture() as read:
-        adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
+        try:
+            output = adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
+            start = transport_start_state(output)
+        except subprocess.CalledProcessError:
+            start = "intent-error"
+        except subprocess.TimeoutExpired:
+            start = "intent-command-timeout"
+        print(f"Android Expo transport startup: {start}", flush=True)
+        if start == "intent-error":
+            raise RuntimeError("Android Activity Manager rejected the Expo smoke intent")
         deadline = time.monotonic() + 85
         last = []
-        frames = 0
+        process_seen = False
+        log_reads = 0
         while (remaining := deadline - time.monotonic()) > 0:
             try:
                 pid = adb("shell", "pidof", QA, timeout=min(remaining, 6)).strip()
                 last = []
                 if re.fullmatch(r"[1-9][0-9]*", pid):
+                    process_seen = True
                     log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "ReactNativeJS:I",
                               timeout=min(6, max(0.1, deadline - time.monotonic())))
+                    log_reads += 1
                     last = transport_markers(log)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 time.sleep(1)
                 continue
             if "guard-refused" in last or "failed" in last:
                 raise RuntimeError(f"Android Expo transport did not complete: {last}")
-            frames = read().splitlines().count("local-text: completed-frame-sent")
-            if last == ["started", "completed"] and frames == 1:
+            seen, refused, frames = transport_fixture_counts(read())
+            if last == ["started", "completed"] and (seen, refused, frames) == (1, 0, 1):
                 print("PASS: isolated Android Expo client verified the reply from the local fixture", flush=True)
                 return
             time.sleep(1)
-        raise RuntimeError(f"No matching Expo transport result: app={last}; fixture frames={frames}")
+        seen, refused, frames = transport_fixture_counts(read())
+        status = transport_crash_state()
+        raise RuntimeError(f"No matching Expo transport result: app={last}; process_seen={process_seen}; "
+                           f"log_reads={log_reads}; crash={status}; fixture requests={seen}; "
+                           f"fixture refused={refused}; fixture frames={frames}")
 
 
 def check_text_turn(*, software_emulator=False):
