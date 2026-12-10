@@ -19,6 +19,15 @@ def event(payload):
     return ("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode()
 
 
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON field")
+        result[key] = value
+    return result
+
+
 class TextProbeHandler(ProbeHandler):
     hold_open = False
     peer_deadline = 6
@@ -35,7 +44,11 @@ class TextProbeHandler(ProbeHandler):
             self.send_error(400)
             return
         try:
-            request = json.loads(self.rfile.read(int(lengths[0])).decode("utf-8"))
+            size = int(lengths[0])
+            body = self.rfile.read(size)
+            if len(body) != size:
+                raise ValueError("Truncated request body")
+            request = json.loads(body.decode("utf-8"), object_pairs_hook=unique_fields)
         except (UnicodeError, ValueError):
             self.send_error(400)
             return

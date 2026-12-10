@@ -1,5 +1,6 @@
 import http.client
 import json
+import socket
 import threading
 import unittest
 
@@ -43,6 +44,32 @@ class ChatGptPlanExpoProbeTest(unittest.TestCase):
         ):
             with self.subTest(length=len(body)):
                 self.assertEqual(self.send(body)[0], 400)
+
+    def test_refuses_duplicate_request_fields_even_if_final_value_matches(self):
+        valid = json.dumps(EXPECTED_REQUEST)
+        duplicate_root = '{"input":[], ' + valid[1:]
+        duplicate_nested = valid.replace('"role": "user"', '"role": "assistant", "role": "user"')
+        for body in (duplicate_root, duplicate_nested):
+            with self.subTest(body=body):
+                self.assertEqual(self.send(body.encode())[0], 400)
+
+    def test_refuses_short_wire_body_even_if_it_contains_the_complete_json(self):
+        body = json.dumps(EXPECTED_REQUEST).encode()
+        with ProbeServer(("127.0.0.1", 0), lifetime=3, handler=TextProbeHandler) as server:
+            worker = threading.Thread(target=server.handle_request, daemon=True)
+            worker.start()
+            try:
+                with socket.create_connection(server.server_address, timeout=2) as client:
+                    client.sendall(
+                        b"POST /completed HTTP/1.1\r\nHost: localhost\r\n"
+                        b"Content-Type: application/json\r\nContent-Length: " +
+                        str(len(body) + 1).encode() + b"\r\n\r\n" + body
+                    )
+                    client.shutdown(socket.SHUT_WR)
+                    with client.makefile("rb") as wire:
+                        self.assertRegex(wire.readline(), rb"^HTTP/1\.[01] 400 ")
+            finally:
+                worker.join(timeout=2)
 
     def observe_held_connection(self, *, close_client, server_timeout=2, peer_deadline=0.15):
         events = []
