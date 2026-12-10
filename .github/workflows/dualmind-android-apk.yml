@@ -106,5 +106,5 @@ jobs:
 
       - name: Smoke-test local text exchange on Android
         if: github.event_name == 'push' && github.event.repository.private == false && env.DUALMIND_ANDROID_QA == '1' && contains(github.event.head_commit.message, '[android-text-smoke]')
-        timeout-minutes: 12
+        timeout-minutes: 18
         run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk --text-turn

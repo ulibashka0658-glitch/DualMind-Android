@@ -6,12 +6,23 @@ set -euo pipefail
   "${GITHUB_REF:-}" == refs/heads/maid-base && "${DUALMIND_ANDROID_QA:-}" == 1 ]] || {
   echo "This smoke test requires the isolated GitHub Android QA job" >&2; exit 2;
 }
-[[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || {
-  echo "No accessible /dev/kvm; no Android runtime check was performed" >&2; exit 2;
-}
 apk=${1:?x86_64 QA APK required}
 mode=${2:-}
 [[ $# -le 2 && ( -z "$mode" || "$mode" == --text-turn ) ]] || exit 2
+emulator_env=(env)
+if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then
+  acceleration=on
+  boot_budget=220
+elif [[ "$mode" == --text-turn ]]; then
+  # The public hosted runner may not expose KVM. Keep the same runner and privileges.
+  acceleration=off
+  emulator_env+=(ANDROID_I_WANT_MY_TCG=yes)
+  boot_budget=540
+  echo "KVM unavailable; running the text smoke test in software emulation"
+else
+  echo "No accessible /dev/kvm; no Android runtime check was performed" >&2
+  exit 2
+fi
 [[ -f "$apk" && "$apk" == */app-x86_64-release.apk ]]
 [[ -z "$(adb devices | awk 'NR > 1 && NF {print}')" ]] || {
   echo "Refusing to use a runner with another ADB device" >&2; exit 2;
@@ -28,12 +39,13 @@ trap cleanup EXIT
 image='system-images;android-35;google_apis;x86_64'
 sdkmanager emulator "$image"
 printf 'no\n' | avdmanager create avd --name dualmind-ci-smoke --package "$image"
-"$ANDROID_HOME/emulator/emulator" -avd dualmind-ci-smoke -port 5554 -accel on \
+"${emulator_env[@]}" "$ANDROID_HOME/emulator/emulator" -avd dualmind-ci-smoke -port 5554 -accel "$acceleration" \
   -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect >"$t/emulator.log" 2>&1 &
 pid=$!
 serial=emulator-5554
 ready=no
-for ((i=0;i<100;i++)); do
+boot_deadline=$((SECONDS + boot_budget))
+while (( SECONDS < boot_deadline )); do
   if ! kill -0 "$pid" 2>/dev/null; then tail -30 "$t/emulator.log"; exit 1; fi
   if [[ "$(timeout 3 adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || :)" == 1 ]]; then
     ready=yes
@@ -41,7 +53,7 @@ for ((i=0;i<100;i++)); do
   fi
   sleep 2
 done
-[[ "$ready" == yes ]] || { tail -30 "$t/emulator.log"; echo "Android emulator did not boot"; exit 1; }
+[[ "$ready" == yes ]] || { tail -30 "$t/emulator.log"; echo "Android emulator did not boot (acceleration=$acceleration, budget=${boot_budget}s)"; exit 1; }
 adb -s "$serial" emu avd name | grep -Fxq dualmind-ci-smoke
 test "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
 adb -s "$serial" install "$apk"
