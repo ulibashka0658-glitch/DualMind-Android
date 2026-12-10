@@ -10,6 +10,7 @@ apk=${1:?x86_64 QA APK required}
 mode=${2:-}
 [[ $# -le 2 && ( -z "$mode" || "$mode" == --text-turn ) ]] || exit 2
 emulator_env=(env)
+emulator_args=()
 if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then
   acceleration=on
   boot_budget=220
@@ -17,6 +18,7 @@ elif [[ "$mode" == --text-turn ]]; then
   # The public hosted runner may not expose KVM. Keep the same runner and privileges.
   acceleration=off
   emulator_env+=(ANDROID_I_WANT_MY_TCG=yes)
+  emulator_args+=(-verbose)
   boot_budget=540
   echo "KVM unavailable; running the text smoke test in software emulation"
 else
@@ -37,24 +39,40 @@ cleanup() {
 }
 trap cleanup EXIT
 image='system-images;android-35;google_apis;x86_64'
+if [[ "$acceleration" == off ]]; then
+  # Local synthetic exchange does not need Google APIs or Play services.
+  image='system-images;android-35;default;x86_64'
+fi
+echo "Installing Android SDK packages ($image)"
 sdkmanager emulator "$image"
+echo "Creating isolated AVD"
 printf 'no\n' | avdmanager create avd --name dualmind-ci-smoke --package "$image"
+echo "Starting Android emulator (acceleration=$acceleration, boot budget=${boot_budget}s)"
 "${emulator_env[@]}" "$ANDROID_HOME/emulator/emulator" -avd dualmind-ci-smoke -port 5554 -accel "$acceleration" \
-  -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect >"$t/emulator.log" 2>&1 &
+  -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect "${emulator_args[@]}" >"$t/emulator.log" 2>&1 &
 pid=$!
 serial=emulator-5554
+diagnose_boot() {
+  echo "Android emulator startup diagnostics (acceleration=$acceleration)"
+  if [[ -s "$t/emulator.log" ]]; then tail -40 "$t/emulator.log"; else echo "No emulator log output"; fi
+  echo "ADB state:"
+  timeout 3 adb -s "$serial" get-state || true
+  echo "Boot properties:"
+  timeout 3 adb -s "$serial" shell 'getprop sys.boot_completed; getprop init.svc.bootanim' || true
+}
 ready=no
 boot_deadline=$((SECONDS + boot_budget))
 while (( SECONDS < boot_deadline )); do
-  if ! kill -0 "$pid" 2>/dev/null; then tail -30 "$t/emulator.log"; exit 1; fi
+  if ! kill -0 "$pid" 2>/dev/null; then diagnose_boot; echo "Android emulator exited before boot"; exit 1; fi
   if [[ "$(timeout 3 adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || :)" == 1 ]]; then
     ready=yes
     break
   fi
   sleep 2
 done
-[[ "$ready" == yes ]] || { tail -30 "$t/emulator.log"; echo "Android emulator did not boot (acceleration=$acceleration, budget=${boot_budget}s)"; exit 1; }
-adb -s "$serial" emu avd name | grep -Fxq dualmind-ci-smoke
+[[ "$ready" == yes ]] || { diagnose_boot; echo "Android emulator did not boot (acceleration=$acceleration, budget=${boot_budget}s)"; exit 1; }
+echo "Android boot completed; verifying emulator identity before installation"
+adb -s "$serial" emu avd name | tr -d '\r' | grep -Fxq dualmind-ci-smoke
 test "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
 adb -s "$serial" install "$apk"
 adb -s "$serial" shell input keyevent 82
