@@ -1,5 +1,6 @@
 """Prove a shipped QA APK cancels two requests on an isolated Android emulator."""
 import argparse
+from contextlib import contextmanager
 import os
 import re
 import subprocess
@@ -16,6 +17,10 @@ QA = "com.danemadsen.maid.qa"
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 DIAGNOSTICS = ("Diagnostics and connection", "Диагностика и подключение")
 PROBE = ("Test model request cancellation", "Тест отмены запроса модели")
+TEXT_PROBE = ("Local text check", "Локальный текстовый тест")
+TEXT_RECEIVED = ("Synthetic response received. No sign-in attempted.",
+                 "Тестовый ответ принят. Вход не выполнялся.")
+TEXT_FAILED = ("Check failed. Verify the local fixture.", "Проверка не выполнена. Проверьте локальный стенд.")
 BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 
 
@@ -151,14 +156,17 @@ def closed_session(log):
     return matches[0][0]
 
 
-def check_emulator():
+def check_emulator(*, text_turn=False):
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.getenv("DUALMIND_ANDROID_QA") != "1" or os.getenv("GITHUB_REF") != "refs/heads/maid-base"
             or os.getenv("GITHUB_REPOSITORY") != "ulibashka0658-glitch/DualMind-Android"
             or adb("emu", "avd", "name").splitlines()[0] != "dualmind-ci-smoke"
             or adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"):
         raise RuntimeError("Refusing to run outside the isolated QA emulator")
-    check_provider()
+    if text_turn:
+        check_text_turn()
+    else:
+        check_provider()
 
 
 def check_provider():
@@ -203,15 +211,87 @@ def check_provider():
                 server.wait(timeout=4)
 
 
+
+@contextmanager
+def text_fixture(*, hold_open=False):
+    fixture = Path(__file__).parent / "local-dialogue" / "chatgpt_plan_expo_probe.py"
+    args = [sys.executable, "-B", str(fixture), *(["--hold-open"] if hold_open else [])]
+    with tempfile.TemporaryFile() as output:
+        server = subprocess.Popen(args, stdout=output, stderr=output)
+
+        def read():
+            return os.pread(output.fileno(), 8192, 0).decode("utf-8", errors="replace")
+
+        try:
+            for _ in range(40):
+                if server.poll() is not None:
+                    raise RuntimeError("Text fixture exited before starting")
+                if "Local text QA ready;" in read():
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("Text fixture did not become ready")
+            yield read
+        finally:
+            if server.poll() is None:
+                server.terminate()
+                try:
+                    server.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait(timeout=3)
+
+
+def wait_fixture_line(read, event, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        lines = read().splitlines()
+        if event in lines:
+            return
+        if "local-text: peer-close-not-observed" in lines:
+            break
+        time.sleep(0.05)
+    raise RuntimeError(f"No {event!r} in local fixture log:\n{read()}")
+
+
+def check_text_turn():
+    input_event("tap", *map(str, find(DIAGNOSTICS)))
+    with text_fixture():
+        input_event("tap", *map(str, find(TEXT_PROBE)))
+        for _ in range(5):
+            nodes = [n for n in hierarchy().iter("node") if n.get("package") == QA]
+            texts = {n.get("text", "").strip() for n in nodes}
+            if texts.intersection(TEXT_FAILED):
+                raise RuntimeError("Android displayed a text fixture failure")
+            if texts.intersection(TEXT_RECEIVED):
+                break
+        else:
+            raise RuntimeError("Android did not display the completed synthetic response")
+    print("PASS: native Expo text check completed with a synthetic response", flush=True)
+    input_event("tap", *map(str, find(("OK", "Ok", "ОК"))))
+    position = find(TEXT_PROBE)
+    with text_fixture(hold_open=True) as read:
+        input_event("tap", *map(str, position))
+        wait_fixture_line(read, "local-text: first-chunk", 12)
+        input_event("keyevent", "KEYCODE_HOME")
+        wait_fixture_line(read, "local-text: peer-closed", 7)
+        lines = read().splitlines()
+        if (lines.count("local-text: first-chunk") != 1 or lines.count("local-text: peer-closed") != 1
+                or "local-text: peer-close-not-observed" in lines):
+            raise RuntimeError(f"Unexpected text fixture log:\n{read()}")
+    print("PASS: backgrounding the QA app closed the native Expo socket before completion", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--phone-preflight", metavar="QA_VERSION", type=int)
     mode.add_argument("--phone-run", metavar="QA_VERSION", type=int)
+    mode.add_argument("--text-turn", action="store_true")
     args = parser.parse_args()
     version = args.phone_preflight if args.phone_preflight is not None else args.phone_run
     if version is None:
-        check_emulator()
+        check_emulator(text_turn=args.text_turn)
     else:
         try:
             if not 1 <= version <= 2_147_483_647:

@@ -10,6 +10,8 @@ set -euo pipefail
   echo "No accessible /dev/kvm; no Android runtime check was performed" >&2; exit 2;
 }
 apk=${1:?x86_64 QA APK required}
+mode=${2:-}
+[[ $# -le 2 && ( -z "$mode" || "$mode" == --text-turn ) ]] || exit 2
 [[ -f "$apk" && "$apk" == */app-x86_64-release.apk ]]
 [[ -z "$(adb devices | awk 'NR > 1 && NF {print}')" ]] || {
   echo "Refusing to use a runner with another ADB device" >&2; exit 2;
@@ -47,4 +49,8 @@ adb -s "$serial" shell input keyevent 82
 adb -s "$serial" reverse tcp:18766 tcp:18766
 adb -s "$serial" shell am start -W -a android.intent.action.VIEW \
   -d 'dualmind-qa://settings' -p com.danemadsen.maid.qa
-python -B tools/android_qa_emulator_smoke.py
+if [[ -n "$mode" ]]; then
+  python -B tools/android_qa_emulator_smoke.py "$mode"
+else
+  python -B tools/android_qa_emulator_smoke.py
+fi
