@@ -1,0 +1,81 @@
+import { registerRootComponent } from "expo";
+import { applicationId } from "expo-application";
+import { isDevice } from "expo-device";
+import { useEffect, useRef, useState } from "react";
+import { AppState, Platform, Text, View } from "react-native";
+
+import LocalTextQaButton from "./components/groups/local-text-qa-button";
+
+const transportMarker = "DUALMIND_CI_EXPO_TRANSPORT_V1";
+const buttonMarker = "DUALMIND_CI_EXPO_BUTTON_V1";
+const allowed = Platform.OS === "android" && isDevice === false && applicationId === "com.danemadsen.maid.qa";
+
+async function checkTransport(signal: AbortSignal) {
+  const ready = await fetch("http://127.0.0.1:18766/ci-ready", {
+    method: "GET", credentials: "omit", redirect: "error", signal,
+  });
+  if (ready.status !== 204 || signal.aborted) throw new Error("Local readiness check failed");
+  const { checkExpoLocalTextTurn } = await import("./tools/local-dialogue/expo-chatgpt-plan-text-qa");
+  await checkExpoLocalTextTurn(signal);
+}
+
+/** Isolated CI screen; does not initialize the Router, user storage or model providers. */
+function ButtonHarness() {
+  const [status, setStatus] = useState<"idle" | "running" | "completed" | "failed" | "cancelled">("idle");
+  const didPress = useRef(false);
+  const attempt = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!allowed) {
+      console.info(transportMarker + " guard-refused");
+      return;
+    }
+    const subscription = AppState.addEventListener("change", (state) => {
+      const current = attempt.current;
+      if (state !== "background" || !current || current.signal.aborted) return;
+      console.info(transportMarker + " background-cancel");
+      current.abort();
+      setStatus("cancelled");
+    });
+    console.info(buttonMarker + " mounted");
+    return () => {
+      subscription.remove();
+      attempt.current?.abort();
+    };
+  }, []);
+
+  const onPress = () => {
+    if (!allowed || didPress.current || AppState.currentState !== "active") return;
+    didPress.current = true;
+    const controller = new AbortController();
+    attempt.current = controller;
+    setStatus("running");
+    console.info(buttonMarker + " pressed");
+    console.info(transportMarker + " started");
+    void checkTransport(controller.signal).then(result("completed"), result("failed"));
+
+    function result(value: "completed" | "failed") {
+      return () => {
+        if (attempt.current !== controller || controller.signal.aborted) return;
+        attempt.current = null;
+        setStatus(value);
+        console.info(transportMarker + " " + value);
+      };
+    }
+  };
+
+  if (!allowed) return null;
+  return (
+    <View style={{ flex: 1, justifyContent: "center", padding: 24 }}>
+      <LocalTextQaButton
+        label="Local text check"
+        disabled={status !== "idle"}
+        onPress={onPress}
+        buttonStyle={{ padding: 18 }}
+      />
+      <Text testID="dualmind-ci-expo-button-result">{status}</Text>
+    </View>
+  );
+}
+
+registerRootComponent(ButtonHarness);

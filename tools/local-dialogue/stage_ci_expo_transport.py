@@ -6,6 +6,8 @@ import shutil
 import sys
 
 SOURCE = Path("tools/local-dialogue/android-ci-expo-entry.tsx.in")
+BUTTON_SOURCE = Path("tools/local-dialogue/android-ci-expo-button-entry.tsx.in")
+BUTTON_FLAG = "DUALMIND_CI_EXPO_BUTTON"
 ENTRY = Path("dualmind-ci-expo-entry.tsx")
 EXPECTED = {
     "GITHUB_ACTIONS": "true",
@@ -22,11 +24,15 @@ EXPECTED = {
 def stage(root, environment):
     if any(environment.get(key) != expected for key, expected in EXPECTED.items()):
         raise ValueError("Expo transport entry requires the isolated Android QA transport job")
+    button = environment.get(BUTTON_FLAG, "0")
+    if button not in {"0", "1"}:
+        raise ValueError("Invalid isolated Expo button mode")
+    source_path = BUTTON_SOURCE if button == "1" else SOURCE
     package = root / "package.json"
     manifest = json.loads(package.read_text(encoding="utf-8"))
     if manifest.get("main") != "expo-router/entry" or (root / ENTRY).exists():
         raise ValueError("Refusing to overwrite an existing or alternate entry")
-    with (root / SOURCE).open("rb") as source, (root / ENTRY).open("xb") as target:
+    with (root / source_path).open("rb") as source, (root / ENTRY).open("xb") as target:
         shutil.copyfileobj(source, target)
     manifest["main"] = str(ENTRY)
     package.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
