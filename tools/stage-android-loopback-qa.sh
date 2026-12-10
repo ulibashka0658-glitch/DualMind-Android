@@ -15,3 +15,13 @@ for file in LoopbackBrowserQa.java LoopbackCallbackRequest.java LoopbackCallback
     cat "$source/$file"
   } > "$target/android/src/main/java/org/dualmind/loopbackqa/$file"
 done
+
+cat > "$root/context/language-model/chatgpt-plan-text-qa-entry.ts" <<'QA_TEXT_ENTRY'
+import { checkExpoLocalTextTurn } from "../../tools/local-dialogue/expo-chatgpt-plan-text-qa";
+
+export type LocalTextQaRunner = (signal: AbortSignal) => Promise<void>;
+
+export function getLocalTextQaRunner(): LocalTextQaRunner {
+  return checkExpoLocalTextTurn;
+}
+QA_TEXT_ENTRY

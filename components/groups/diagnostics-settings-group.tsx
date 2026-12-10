@@ -1,5 +1,6 @@
 import { useUiLanguage, translateUi } from "@/context/ui-language";
 import { useLLM, useSystem } from "@/context";
+import { getLocalTextQaRunner } from "@/context/language-model/chatgpt-plan-text-qa-entry";
 import { isExpoLoopbackDiagnosticEnabled } from "@/context/language-model/expo-loopback-availability";
 import * as Application from "expo-application";
 import { requireOptionalNativeModule } from "expo";
@@ -43,6 +44,7 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
   const pendingStatusCheck = useRef<object | null>(null);
   const browserCheckEnabled = Application.applicationId === "com.danemadsen.maid.qa";
   const ledgerCheckEnabled = Platform.OS === "android" && browserCheckEnabled;
+  const localTextQa = ledgerCheckEnabled ? getLocalTextQaRunner() : null;
   const ledgerPresentation = useRef(0);
   const localBrowserOwner = useRef<object>({});
   const callbackAbort = useRef<AbortController | null>(null);
@@ -273,6 +275,33 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
     } finally {
       if (callbackAbort.current === abort) callbackAbort.current = null;
       if (mounted()) {
+        sharing.current = false;
+        setBusy(false);
+      }
+    }
+  };
+
+  const runLocalTextQa = async () => {
+    if (!localTextQa || !callbackScreenFocused.current || sharing.current || localBrowser.current ||
+        AppState.currentState !== "active") return;
+    const owner = localBrowserOwner.current;
+    const presentation = ledgerPresentation.current;
+    const abort = new AbortController();
+    callbackAbort.current = abort;
+    const canPresent = () => !abort.signal.aborted && localBrowserOwner.current === owner &&
+      callbackScreenFocused.current && ledgerPresentation.current === presentation && AppState.currentState === "active";
+    sharing.current = true;
+    setBusy(true);
+    try {
+      await localTextQa(abort.signal);
+      if (canPresent()) Alert.alert(t("Локальный текстовый тест", "Local text check"),
+        t("Тестовый ответ принят. Вход не выполнялся.", "Synthetic response received. No sign-in attempted."));
+    } catch {
+      if (canPresent()) Alert.alert(t("Локальный текстовый тест", "Local text check"),
+        t("Проверка не выполнена. Проверьте локальный стенд.", "Check failed. Verify the local fixture."));
+    } finally {
+      if (callbackAbort.current === abort) callbackAbort.current = null;
+      if (localBrowserOwner.current === owner) {
         sharing.current = false;
         setBusy(false);
       }
@@ -522,6 +551,7 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
       <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => {
         pendingStatusCheck.current = null;
         ledgerPresentation.current++;
+        if (expanded) callbackAbort.current?.abort();
         setExpanded(value => !value);
       }} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 8 }}>
         <Text style={styles.title}>{t("Диагностика и подключение", "Diagnostics and connection")}</Text>
@@ -578,6 +608,11 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
           {ledgerCheckEnabled && (
             <Pressable accessibilityRole="button" disabled={busy || localBrowserPending} onPress={runCallbackQa} style={styles.button}>
               <Text style={styles.buttonText}>{t("Самопроверка локального возврата", "Local callback self-check")}</Text>
+            </Pressable>
+          )}
+          {localTextQa && (
+            <Pressable accessibilityRole="button" disabled={busy || localBrowserPending} onPress={runLocalTextQa} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Локальный текстовый тест", "Local text check")}</Text>
             </Pressable>
           )}
           {ledgerCheckEnabled && (

@@ -9,6 +9,12 @@ jest.mock("@/context/language-model/loopback-callback-qa-check", () => ({
   runLoopbackCallbackQaCheck: jest.fn(),
 }));
 
+let mockTextQaAvailable = false;
+const mockRunTextQa = jest.fn<Promise<void>, [AbortSignal]>();
+jest.mock("@/context/language-model/chatgpt-plan-text-qa-entry", () => ({
+  getLocalTextQaRunner: () => mockTextQaAvailable ? mockRunTextQa : null,
+}));
+
 const mockSetModel = jest.fn();
 const mockStop = jest.fn(async () => {});
 let mockBusy = false;
@@ -32,7 +38,7 @@ jest.mock("@/utilities/logger", () => ({
   subscribeLogs: () => () => {},
 }));
 
-afterEach(() => { jest.restoreAllMocks(); mockSetModel.mockClear(); mockStop.mockClear(); mockBusy = false; mockModelKey = "actual-model"; mockApplicationId = undefined; });
+afterEach(() => { jest.restoreAllMocks(); mockSetModel.mockClear(); mockStop.mockClear(); mockBusy = false; mockModelKey = "actual-model"; mockApplicationId = undefined; mockTextQaAvailable = false; mockRunTextQa.mockReset(); });
 
 test.each(["allow", "cancel", "dismiss"] as const)("consent UI: %s", async choice => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -244,6 +250,61 @@ test("route blur cancels and refocus allows a fresh callback check without unmou
     const freshSignal = run.mock.calls[1][3];
     expect(freshSignal).not.toBe(signal);
     expect(freshSignal.aborted).toBe(false);
+  } finally {
+    if (currentState) Object.defineProperty(AppState, "currentState", currentState);
+    else Reflect.deleteProperty(AppState, "currentState");
+  }
+});
+
+test.each([
+  ["com.danemadsen.maid", true],
+  ["com.danemadsen.maid.qa", false],
+])("local text check needs QA package and staged runner (%s, %s)", (packageId, available) => {
+  mockApplicationId = packageId;
+  mockTextQaAvailable = available;
+  jest.replaceProperty(Platform, "OS", "android");
+  const screen = render(<DiagnosticsSettingsGroup screenFocused />);
+  fireEvent.press(screen.getByText("Expand"));
+  expect(screen.queryByText("Local text check")).toBeNull();
+  expect(mockRunTextQa).not.toHaveBeenCalled();
+});
+
+test.each(["blur", "background", "collapse"] as const)("local text QA suppresses a late result on %s", async trigger => {
+  mockApplicationId = "com.danemadsen.maid.qa";
+  mockTextQaAvailable = true;
+  jest.replaceProperty(Platform, "OS", "android");
+  const currentState = Object.getOwnPropertyDescriptor(AppState, "currentState");
+  Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });
+  try {
+    let stateChange: ((state: AppStateStatus) => void) | undefined;
+    jest.spyOn(AppState, "addEventListener").mockImplementation((_type, listener) => {
+      stateChange = listener;
+      return { remove: jest.fn() };
+    });
+    let deliver!: () => void;
+    mockRunTextQa.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    const screen = render(<DiagnosticsSettingsGroup screenFocused />);
+    fireEvent.press(screen.getByText("Expand"));
+    fireEvent.press(screen.getByText("Local text check"));
+    expect(mockRunTextQa).toHaveBeenCalledTimes(1);
+    const signal = mockRunTextQa.mock.calls[0][0];
+
+    if (trigger === "blur") screen.rerender(<DiagnosticsSettingsGroup screenFocused={false} />);
+    if (trigger === "background") stateChange?.("background");
+    if (trigger === "collapse") fireEvent.press(screen.getByText("Collapse"));
+    expect(signal.aborted).toBe(true);
+    await act(async () => { deliver(); });
+    expect(alert).not.toHaveBeenCalled();
+
+    if (trigger === "blur") screen.rerender(<DiagnosticsSettingsGroup screenFocused />);
+    if (trigger === "collapse") fireEvent.press(screen.getByText("Expand"));
+    mockRunTextQa.mockResolvedValueOnce(undefined);
+    fireEvent.press(screen.getByText("Local text check"));
+    await waitFor(() => expect(alert).toHaveBeenCalledWith(
+      "Local text check", "Synthetic response received. No sign-in attempted."));
+    expect(mockRunTextQa).toHaveBeenCalledTimes(2);
+    expect(mockRunTextQa.mock.calls[1][0]).not.toBe(signal);
   } finally {
     if (currentState) Object.defineProperty(AppState, "currentState", currentState);
     else Reflect.deleteProperty(AppState, "currentState");
