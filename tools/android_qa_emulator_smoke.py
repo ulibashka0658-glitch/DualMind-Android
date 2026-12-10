@@ -19,6 +19,7 @@ UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 DIAGNOSTICS = ("Diagnostics and connection", "Диагностика и подключение")
 PROBE = ("Test model request cancellation", "Тест отмены запроса модели")
 TEXT_PROBE = ("Local text check", "Локальный текстовый тест")
+QA_CONTROL_IDS = {DIAGNOSTICS: "dualmind-diagnostics-toggle", TEXT_PROBE: "dualmind-local-text-check"}
 TEXT_RECEIVED = ("Synthetic response received. No sign-in attempted.",
                  "Тестовый ответ принят. Вход не выполнялся.")
 TEXT_FAILED = ("Check failed. Verify the local fixture.", "Проверка не выполнена. Проверьте локальный стенд.")
@@ -146,10 +147,17 @@ def first_software_hierarchy():
 
 def point(tree, labels):
     parents = {child: parent for parent in tree.iter() for child in parent}
-    for node in tree.iter("node"):
+    control_id = QA_CONTROL_IDS.get(labels)
+    nodes = list(tree.iter("node"))
+    identified = [node for node in nodes if control_id and node.get("package") == QA
+                  and node.get("resource-id") in (control_id, f"{QA}:id/{control_id}")]
+    if len(identified) > 1:
+        return None
+    for node in identified or nodes:
         text = node.get("text", "").strip()
         desc = node.get("content-desc", "").strip()
-        if not any(text == label or desc == label or (labels == DIAGNOSTICS and desc.startswith(label + ",")) for label in labels):
+        if not identified and not any(text == label or desc == label
+                                      or (labels == DIAGNOSTICS and desc.startswith(label + ",")) for label in labels):
             continue
         while node.get("package") == QA:
             if node.get("enabled") == "true" and node.get("clickable") == "true":

@@ -548,7 +548,7 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
 
   return (
     <View style={styles.view}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => {
+      <Pressable testID="dualmind-diagnostics-toggle" accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => {
         pendingStatusCheck.current = null;
         ledgerPresentation.current++;
         if (expanded) callbackAbort.current?.abort();
@@ -611,7 +611,7 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
             </Pressable>
           )}
           {localTextQa && (
-            <Pressable accessibilityRole="button" disabled={busy || localBrowserPending} onPress={runLocalTextQa} style={styles.button}>
+            <Pressable testID="dualmind-local-text-check" accessibilityRole="button" disabled={busy || localBrowserPending} onPress={runLocalTextQa} style={styles.button}>
               <Text style={styles.buttonText}>{t("Локальный текстовый тест", "Local text check")}</Text>
             </Pressable>
           )}
