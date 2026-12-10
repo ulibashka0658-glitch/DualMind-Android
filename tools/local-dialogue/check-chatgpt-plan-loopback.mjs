@@ -239,7 +239,11 @@ test("text runtime rejects permissive or missing UTF-8 codecs before send", asyn
   const send = async () => {
     opens++;
     const frames = turnFrames("Я🌿", "msg_encoding");
-    return new Response(frames.delta + frames.completed, { headers: { "content-type": "text/event-stream" } });
+    const bytes = new TextEncoder().encode(frames.delta + frames.completed);
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(bytes); controller.close(); },
+    });
+    return { ok: true, status: 200, headers: { get: () => "text/event-stream" }, body };
   };
   const reject = () => assert.rejects(exchangeChatGptPlanTextTurn(request, send, signal),
     { message: "ChatGPT text runtime unavailable" });

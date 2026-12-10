@@ -1,9 +1,10 @@
+import type { BoundedStreamResponse } from "./bounded-response-stream";
 import { buildChatGptPlanRequestBody } from "./chatgpt-plan-request-body";
 import { collectChatGptPlanTextResponse } from "./chatgpt-plan-text-response";
 import { requireChatGptPlanTextRuntime } from "./chatgpt-plan-text-runtime";
 
 type TextTurnInput = Parameters<typeof buildChatGptPlanRequestBody>[0];
-type TextTurnTransport = (body: string, signal: AbortSignal) => Promise<Response>;
+type TextTurnTransport = (body: string, signal: AbortSignal) => Promise<BoundedStreamResponse>;
 
 /**
  * One bounded text exchange. The caller must enforce consent and supply an

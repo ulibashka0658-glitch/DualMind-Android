@@ -1,5 +1,19 @@
 // The caller stops waiting on abort even if the HTTP adapter ignores its signal.
 // Native connection closure still depends on that adapter implementing cancellation.
+type ByteReader = Pick<ReadableStreamDefaultReader<Uint8Array>, "read" | "cancel" | "releaseLock">;
+type ByteBody = {
+  getReader(): ByteReader;
+  cancel(): Promise<void>;
+};
+
+/** Minimal readable response needed by the collector, not a browser Response. */
+export type BoundedStreamResponse = {
+  ok: boolean;
+  status: number;
+  headers: Pick<Headers, "get">;
+  body: ByteBody | null;
+};
+
 type StreamOptions = {
   timeoutMs: number;
   wireLimit: number;
@@ -8,7 +22,7 @@ type StreamOptions = {
 };
 
 export async function readBoundedResponseStream(
-  open: (signal: AbortSignal) => Promise<Response>,
+  open: (signal: AbortSignal) => Promise<BoundedStreamResponse>,
   { timeoutMs, wireLimit, signal, onAcceptedChunk }: StreamOptions,
 ): Promise<Uint8Array> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 180_000 ||
@@ -44,8 +58,8 @@ export async function readBoundedResponseStream(
       // Cleanup must not mask the error that ended the request.
     }
   };
-  const opened: { body?: ReadableStream<Uint8Array> | null } = {};
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const opened: { body?: ByteBody | null } = {};
+  let reader: ByteReader | undefined;
   try {
     if (stopped) throw stopped;
     const response = await untilStopped(open(controller.signal).then((result) => {

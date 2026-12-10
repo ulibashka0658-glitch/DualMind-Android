@@ -1,9 +1,9 @@
-import { readBoundedResponseStream } from "./bounded-response-stream";
+import { readBoundedResponseStream, type BoundedStreamResponse } from "./bounded-response-stream";
 import { readCompletedChatGptPlanText } from "./chatgpt-plan-response-text";
 
 /** Internal, text-only client boundary. Its caller owns the connection and permissions. */
 export async function collectChatGptPlanTextResponse(
-  open: (signal: AbortSignal) => Promise<Response>,
+  open: (signal: AbortSignal) => Promise<BoundedStreamResponse>,
   signal: AbortSignal,
 ): Promise<string> {
   try {
