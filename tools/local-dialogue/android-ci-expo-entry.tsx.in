@@ -2,7 +2,7 @@ import { registerRootComponent } from "expo";
 import { applicationId } from "expo-application";
 import { isDevice } from "expo-device";
 import { useEffect } from "react";
-import { Platform, Text } from "react-native";
+import { AppState, Platform, Text } from "react-native";
 
 const outcome = "DUALMIND_CI_EXPO_TRANSPORT_V1";
 let started = false;
@@ -25,6 +25,11 @@ function TransportHarness() {
       return;
     }
     const controller = new AbortController();
+    const background = AppState.addEventListener("change", (state) => {
+      if (state !== "background" || !started || controller.signal.aborted) return;
+      console.info(outcome + " background-cancel");
+      controller.abort();
+    });
     const launch = setTimeout(() => {
       if (started || controller.signal.aborted) return;
       started = true;
@@ -36,6 +41,7 @@ function TransportHarness() {
     }, 0);
     return () => {
       clearTimeout(launch);
+      background.remove();
       controller.abort();
     };
   }, []);

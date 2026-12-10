@@ -130,14 +130,25 @@ class CiTextProbeHandler(TextProbeHandler):
         self.report("ci-ready")
 
 
+class CiHeldTextProbeHandler(CiTextProbeHandler):
+    hold_open = True
+    peer_deadline = 12
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--hold-open", action="store_true", help="Send one SSE chunk and observe peer close")
     mode.add_argument("--ci-ready", action="store_true", help="Allow the isolated CI readiness check")
+    mode.add_argument("--ci-held", action="store_true", help="Hold an isolated CI stream open for cancellation")
     args = parser.parse_args()
-    handler = HeldTextProbeHandler if args.hold_open else CiTextProbeHandler if args.ci_ready else TextProbeHandler
-    with ProbeServer(("127.0.0.1", 18766), handler=handler) as server:
+    if args.ci_held:
+        handler = CiHeldTextProbeHandler
+    elif args.ci_ready:
+        handler = CiTextProbeHandler
+    else:
+        handler = HeldTextProbeHandler if args.hold_open else TextProbeHandler
+    with ProbeServer(("127.0.0.1", 18766), handler=handler, request_timeout=15 if args.ci_held else 8) as server:
         print("Local text QA ready; exits after two connections or 120 seconds.", flush=True)
         server.run()
 

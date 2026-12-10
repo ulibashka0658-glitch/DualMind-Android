@@ -215,6 +215,7 @@ def check_emulator(*, text_turn=False, text_transport=False):
         if os.getenv("GITHUB_EVENT_NAME") != "push":
             raise RuntimeError("Isolated Expo transport requires a push build")
         check_text_transport()
+        check_text_transport_background()
     elif text_turn:
         check_text_turn(software_emulator=os.getenv("DUALMIND_QA_SOFTWARE_EMULATOR") == "1")
     else:
@@ -267,9 +268,8 @@ def check_provider():
 @contextmanager
 def text_fixture(*, hold_open=False, ci_ready=False):
     fixture = Path(__file__).parent / "local-dialogue" / "chatgpt_plan_expo_probe.py"
-    if hold_open and ci_ready:
-        raise ValueError("Held stream and CI readiness modes are separate")
-    flags = ["--hold-open"] if hold_open else ["--ci-ready"] if ci_ready else []
+    flag = "--ci-held" if hold_open and ci_ready else "--hold-open" if hold_open else "--ci-ready" if ci_ready else None
+    flags = [flag] if flag else []
     args = [sys.executable, "-B", str(fixture), *flags]
     with tempfile.TemporaryFile() as output:
         server = subprocess.Popen(args, stdout=output, stderr=output)
@@ -314,7 +314,7 @@ TRANSPORT_TAG = "DUALMIND_CI_EXPO_TRANSPORT_V1"
 
 def transport_markers(log):
     return re.findall(rf"^[ID]/ReactNativeJS\(\s*\d+\):\s*{TRANSPORT_TAG} "
-                      r"(started|completed|failed|guard-refused)\s*$", log, re.M)
+                      r"(started|completed|failed|guard-refused|background-cancel)\s*$", log, re.M)
 
 
 def transport_start_state(output):
@@ -379,6 +379,30 @@ def check_text_transport():
         raise RuntimeError(f"No matching Expo transport result: app={last}; process_seen={process_seen}; "
                            f"log_reads={log_reads}; crash={status}; fixture ready={ready}; fixture requests={seen}; "
                            f"fixture refused={refused}; fixture frames={frames}")
+
+
+def check_text_transport_background():
+    # The completion phase already passed on this isolated emulator. Start a
+    # fresh instance of the same installed QA app; this is never a phone path.
+    adb("shell", "am", "force-stop", QA)
+    with text_fixture(hold_open=True, ci_ready=True) as read:
+        adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
+        wait_fixture_line(read, "local-text: first-chunk", 75)
+        pid = adb("shell", "pidof", QA, timeout=4).strip()
+        if not re.fullmatch(r"[1-9][0-9]*", pid):
+            raise RuntimeError("No QA process for the held Expo stream")
+        before_home = [line for line in read().splitlines() if line.startswith("local-text: ")]
+        if before_home != ["local-text: ci-ready", "local-text: first-chunk"]:
+            raise RuntimeError("Held Expo stream was not open before Home")
+        adb("shell", "input", "keyevent", "KEYCODE_HOME", timeout=5)
+        wait_fixture_line(read, "local-text: peer-closed", 13)
+        events = [line for line in read().splitlines() if line.startswith("local-text: ")]
+        if events != ["local-text: ci-ready", "local-text: first-chunk", "local-text: peer-closed"]:
+            raise RuntimeError("Unexpected held Expo fixture result")
+        log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "ReactNativeJS:I", timeout=6)
+        if transport_markers(log) != ["started", "background-cancel"]:
+            raise RuntimeError("QA did not confirm AppState cancellation in the same process")
+    print("PASS: isolated Android Expo client closed a held socket on background", flush=True)
 
 
 def check_text_turn(*, software_emulator=False):
