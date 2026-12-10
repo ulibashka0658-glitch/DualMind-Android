@@ -1,0 +1,40 @@
+"""Stage the alternate, credential-free Expo entry only in an isolated CI build."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+SOURCE = Path("tools/local-dialogue/android-ci-expo-entry.tsx.in")
+ENTRY = Path("dualmind-ci-expo-entry.tsx")
+EXPECTED = {
+    "GITHUB_ACTIONS": "true",
+    "GITHUB_EVENT_NAME": "push",
+    "RUNNER_ENVIRONMENT": "github-hosted",
+    "RUNNER_OS": "Linux",
+    "GITHUB_REPOSITORY": "ulibashka0658-glitch/DualMind-Android",
+    "GITHUB_REF": "refs/heads/maid-base",
+    "DUALMIND_ANDROID_QA": "1",
+    "DUALMIND_CI_EXPO_TRANSPORT": "1",
+}
+
+
+def stage(root, environment):
+    if any(environment.get(key) != expected for key, expected in EXPECTED.items()):
+        raise ValueError("Expo transport entry requires the isolated Android QA transport job")
+    package = root / "package.json"
+    manifest = json.loads(package.read_text(encoding="utf-8"))
+    if manifest.get("main") != "expo-router/entry" or (root / ENTRY).exists():
+        raise ValueError("Refusing to overwrite an existing or alternate entry")
+    with (root / SOURCE).open("rb") as source, (root / ENTRY).open("xb") as target:
+        shutil.copyfileobj(source, target)
+    manifest["main"] = str(ENTRY)
+    package.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    try:
+        stage(Path(__file__).resolve().parents[2], os.environ)
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))
+    print("Isolated Expo transport entry staged; do not distribute this APK")

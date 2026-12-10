@@ -1,0 +1,36 @@
+import { registerRootComponent } from "expo";
+import { applicationId } from "expo-application";
+import { isDevice } from "expo-device";
+import { useEffect } from "react";
+import { Platform, Text } from "react-native";
+import { checkExpoLocalTextTurn } from "./tools/local-dialogue/expo-chatgpt-plan-text-qa";
+
+const outcome = "DUALMIND_CI_EXPO_TRANSPORT_V1";
+let started = false;
+
+/** Staged only in an isolated CI build. Not a normal app entry or a UI smoke test. */
+function TransportHarness() {
+  useEffect(() => {
+    if (Platform.OS !== "android" || isDevice !== false || applicationId !== "com.danemadsen.maid.qa") {
+      console.info(outcome, "guard-refused");
+      return;
+    }
+    const controller = new AbortController();
+    const launch = setTimeout(() => {
+      if (started || controller.signal.aborted) return;
+      started = true;
+      console.info(outcome, "started");
+      void checkExpoLocalTextTurn(controller.signal).then(
+        () => { if (!controller.signal.aborted) console.info(outcome, "completed"); },
+        () => { if (!controller.signal.aborted) console.info(outcome, "failed"); },
+      );
+    }, 0);
+    return () => {
+      clearTimeout(launch);
+      controller.abort();
+    };
+  }, []);
+  return <Text>DualMind CI transport fixture</Text>;
+}
+
+registerRootComponent(TransportHarness);

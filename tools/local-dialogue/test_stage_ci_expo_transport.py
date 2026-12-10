@@ -1,0 +1,40 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from stage_ci_expo_transport import ENTRY, EXPECTED, SOURCE, stage
+
+
+class StageCiExpoTransportTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.package = self.root / "package.json"
+        self.package.write_text('{"main":"expo-router/entry","name":"fixture","private":true}')
+        source = self.root / SOURCE
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"synthetic CI-only entry bytes\n")
+
+    def test_exact_environment_stages_entry_and_preserves_manifest_values(self):
+        stage(self.root, EXPECTED)
+        self.assertEqual((self.root / ENTRY).read_bytes(), (self.root / SOURCE).read_bytes())
+        self.assertEqual(json.loads(self.package.read_text()),
+                         {"main": str(ENTRY), "name": "fixture", "private": True})
+
+    def test_each_gate_refuses_without_touching_the_checkout(self):
+        before = self.package.read_bytes()
+        for key in EXPECTED:
+            with self.subTest(key=key):
+                stage_env = {name: value for name, value in EXPECTED.items() if name != key}
+                with self.assertRaisesRegex(ValueError, "isolated Android QA"):
+                    stage(self.root, stage_env)
+                self.assertFalse((self.root / ENTRY).exists())
+                self.assertEqual(self.package.read_bytes(), before)
+
+    def test_never_overwrites_an_existing_entry(self):
+        (self.root / ENTRY).write_text("unchanged")
+        with self.assertRaisesRegex(ValueError, "Refusing to overwrite"):
+            stage(self.root, EXPECTED)
+        self.assertEqual((self.root / ENTRY).read_text(), "unchanged")
