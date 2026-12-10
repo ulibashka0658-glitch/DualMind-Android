@@ -79,7 +79,38 @@ done
 echo "Android boot completed; verifying emulator identity before installation"
 adb -s "$serial" emu avd name | tr -d '\r' | grep -Fxq dualmind-ci-smoke
 test "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-adb -s "$serial" install "$apk"
+package_budget=60
+package_deadline=$((SECONDS + package_budget))
+check_package_service() {
+  local packages
+  packages="$(timeout 5 adb -s "$serial" shell pm path android 2>/dev/null)" || return 1
+  grep -q '^package:/' <<< "$packages"
+}
+package_ready=no
+while (( SECONDS < package_deadline )); do
+  if ! kill -0 "$pid" 2>/dev/null; then break; fi
+  if check_package_service; then
+    package_ready=yes
+    break
+  fi
+  sleep 2
+done
+if [[ "$package_ready" != yes ]]; then
+  diagnose_boot
+  echo "Android Package Manager not ready; APK was not installed" >&2
+  exit 1
+fi
+echo "Android Package Manager ready; installing QA APK"
+if ! adb -s "$serial" install "$apk"; then
+  if ! check_package_service; then
+    echo "Android Package Manager unavailable after the failed install; no retry attempted" >&2
+  fi
+  echo "Recent Android system event counts:"
+  timeout 6 adb -s "$serial" logcat -d -b events -t 120 \
+    | grep -Eo ' (boot_progress_system_run|boot_progress_pms_ready|am_crash|am_anr)[[:space:]]*:' \
+    | sort | uniq -c || true
+  exit 1
+fi
 adb -s "$serial" shell input keyevent 82
 adb -s "$serial" reverse tcp:18766 tcp:18766
 if [[ "$mode" == --text-transport ]]; then
