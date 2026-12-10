@@ -8,13 +8,18 @@ set -euo pipefail
 }
 apk=${1:?x86_64 QA APK required}
 mode=${2:-}
-[[ $# -le 2 && ( -z "$mode" || "$mode" == --text-turn ) ]] || exit 2
+[[ $# -le 2 && ( -z "$mode" || "$mode" == --text-turn || "$mode" == --text-transport ) ]] || exit 2
+if [[ "$mode" == --text-transport ]]; then
+  [[ "${DUALMIND_CI_EXPO_TRANSPORT:-0}" == 1 && "${GITHUB_EVENT_NAME:-}" == push ]] || exit 2
+else
+  [[ "${DUALMIND_CI_EXPO_TRANSPORT:-0}" != 1 ]] || exit 2
+fi
 emulator_env=(env)
 emulator_args=()
 if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then
   acceleration=on
   boot_budget=220
-elif [[ "$mode" == --text-turn ]]; then
+elif [[ "$mode" == --text-turn || "$mode" == --text-transport ]]; then
   # The public hosted runner may not expose KVM. Keep the same runner and privileges.
   acceleration=off
   emulator_env+=(ANDROID_I_WANT_MY_TCG=yes)
@@ -77,6 +82,10 @@ test "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" = 1
 adb -s "$serial" install "$apk"
 adb -s "$serial" shell input keyevent 82
 adb -s "$serial" reverse tcp:18766 tcp:18766
+if [[ "$mode" == --text-transport ]]; then
+  python -B tools/android_qa_emulator_smoke.py "$mode"
+  exit
+fi
 adb -s "$serial" shell am start -W -a android.intent.action.VIEW \
   -d 'dualmind-qa://settings' -p com.danemadsen.maid.qa
 if [[ -n "$mode" ]]; then

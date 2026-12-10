@@ -12,17 +12,17 @@ let started = false;
 function TransportHarness() {
   useEffect(() => {
     if (Platform.OS !== "android" || isDevice !== false || applicationId !== "com.danemadsen.maid.qa") {
-      console.info(outcome, "guard-refused");
+      console.info(outcome + " guard-refused");
       return;
     }
     const controller = new AbortController();
     const launch = setTimeout(() => {
       if (started || controller.signal.aborted) return;
       started = true;
-      console.info(outcome, "started");
+      console.info(outcome + " started");
       void checkExpoLocalTextTurn(controller.signal).then(
-        () => { if (!controller.signal.aborted) console.info(outcome, "completed"); },
-        () => { if (!controller.signal.aborted) console.info(outcome, "failed"); },
+        () => { if (!controller.signal.aborted) console.info(outcome + " completed"); },
+        () => { if (!controller.signal.aborted) console.info(outcome + " failed"); },
       );
     }, 0);
     return () => {

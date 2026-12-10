@@ -202,14 +202,20 @@ def closed_session(log):
     return matches[0][0]
 
 
-def check_emulator(*, text_turn=False):
+def check_emulator(*, text_turn=False, text_transport=False):
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.getenv("DUALMIND_ANDROID_QA") != "1" or os.getenv("GITHUB_REF") != "refs/heads/maid-base"
             or os.getenv("GITHUB_REPOSITORY") != "ulibashka0658-glitch/DualMind-Android"
             or adb("emu", "avd", "name").splitlines()[0] != "dualmind-ci-smoke"
             or adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"):
         raise RuntimeError("Refusing to run outside the isolated QA emulator")
-    if text_turn:
+    if text_transport != (os.getenv("DUALMIND_CI_EXPO_TRANSPORT") == "1"):
+        raise RuntimeError("Expo transport mode does not match the isolated build")
+    if text_transport:
+        if os.getenv("GITHUB_EVENT_NAME") != "push":
+            raise RuntimeError("Isolated Expo transport requires a push build")
+        check_text_transport()
+    elif text_turn:
         check_text_turn(software_emulator=os.getenv("DUALMIND_QA_SOFTWARE_EMULATOR") == "1")
     else:
         check_provider()
@@ -300,6 +306,41 @@ def wait_fixture_line(read, event, timeout):
     raise RuntimeError(f"No {event!r} in local fixture log:\n{read()}")
 
 
+TRANSPORT_TAG = "DUALMIND_CI_EXPO_TRANSPORT_V1"
+
+
+def transport_markers(log):
+    return re.findall(rf"^[ID]/ReactNativeJS\(\s*\d+\):\s*{TRANSPORT_TAG} "
+                      r"(started|completed|failed|guard-refused)\s*$", log, re.M)
+
+
+def check_text_transport():
+    with text_fixture() as read:
+        adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
+        deadline = time.monotonic() + 85
+        last = []
+        frames = 0
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                pid = adb("shell", "pidof", QA, timeout=min(remaining, 6)).strip()
+                last = []
+                if re.fullmatch(r"[1-9][0-9]*", pid):
+                    log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "ReactNativeJS:I",
+                              timeout=min(6, max(0.1, deadline - time.monotonic())))
+                    last = transport_markers(log)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                time.sleep(1)
+                continue
+            if "guard-refused" in last or "failed" in last:
+                raise RuntimeError(f"Android Expo transport did not complete: {last}")
+            frames = read().splitlines().count("local-text: completed-frame-sent")
+            if last == ["started", "completed"] and frames == 1:
+                print("PASS: isolated Android Expo client verified the reply from the local fixture", flush=True)
+                return
+            time.sleep(1)
+        raise RuntimeError(f"No matching Expo transport result: app={last}; fixture frames={frames}")
+
+
 def check_text_turn(*, software_emulator=False):
     diagnostics = (find(DIAGNOSTICS, software_cold_start=True) if software_emulator else find(DIAGNOSTICS))
     input_event("tap", *map(str, diagnostics))
@@ -335,10 +376,11 @@ if __name__ == "__main__":
     mode.add_argument("--phone-preflight", metavar="QA_VERSION", type=int)
     mode.add_argument("--phone-run", metavar="QA_VERSION", type=int)
     mode.add_argument("--text-turn", action="store_true")
+    mode.add_argument("--text-transport", action="store_true")
     args = parser.parse_args()
     version = args.phone_preflight if args.phone_preflight is not None else args.phone_run
     if version is None:
-        check_emulator(text_turn=args.text_turn)
+        check_emulator(text_turn=args.text_turn, text_transport=args.text_transport)
     else:
         try:
             if not 1 <= version <= 2_147_483_647:

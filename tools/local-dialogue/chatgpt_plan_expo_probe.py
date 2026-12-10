@@ -75,6 +75,8 @@ class TextProbeHandler(ProbeHandler):
         self.wfile.write(delta)
         if not self.hold_open:
             self.wfile.write(completed)
+            self.wfile.flush()
+            self.report("completed-frame-sent")
             return
         self.wfile.flush()
         self.report("first-chunk")

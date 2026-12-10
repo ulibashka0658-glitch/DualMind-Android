@@ -18,6 +18,7 @@ jobs:
     if: github.ref == 'refs/heads/maid-base'
     env:
       DUALMIND_ANDROID_QA: ${{ ((github.event_name == 'workflow_dispatch' && inputs.android_qa) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[android-qa]'))) && '1' || '0' }}
+      DUALMIND_CI_EXPO_TRANSPORT: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]')) && '1' || '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -43,6 +44,9 @@ jobs:
       - name: Stage browser loopback module only for Android QA
         if: env.DUALMIND_ANDROID_QA == '1'
         run: bash tools/stage-android-loopback-qa.sh
+      - name: Stage isolated Expo transport entry
+        if: env.DUALMIND_CI_EXPO_TRANSPORT == '1'
+        run: python3 -B tools/local-dialogue/stage_ci_expo_transport.py
       - name: Generate Android project
         run: CI=1 yarn prebuild --no-install
       - name: Build standalone test APK
@@ -91,20 +95,26 @@ jobs:
             badging="$("$aapt" dump badging "$apk")"
             grep -Fq "package: name='$expected' " <<< "$badging"
             bash tools/verify-android-loopback-apk.sh "$dexdump" "$apk" "$DUALMIND_ANDROID_QA"
-            python3 -B tools/verify-apk-text-qa.py "$apk" "$DUALMIND_ANDROID_QA"
+            python3 -B tools/verify-apk-text-qa.py "$apk" "$DUALMIND_ANDROID_QA" "$DUALMIND_CI_EXPO_TRANSPORT"
           done
       - uses: actions/upload-artifact@v4
+        if: env.DUALMIND_CI_EXPO_TRANSPORT != '1'
         with:
           name: ${{ env.DUALMIND_ANDROID_QA == '1' && 'maid-base-android-qa' || 'maid-base-test-apks' }}
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
       - name: Smoke-test native provider cancellation on Android
-        if: github.event_name == 'push' && github.event.repository.private == false && env.DUALMIND_ANDROID_QA == '1' && contains(github.event.head_commit.message, '[android-native-smoke]')
+        if: env.DUALMIND_CI_EXPO_TRANSPORT != '1' && github.event_name == 'push' && github.event.repository.private == false && env.DUALMIND_ANDROID_QA == '1' && contains(github.event.head_commit.message, '[android-native-smoke]')
         timeout-minutes: 12
         run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk
 
       - name: Smoke-test local text exchange on Android
-        if: github.event_name == 'push' && github.event.repository.private == false && env.DUALMIND_ANDROID_QA == '1' && contains(github.event.head_commit.message, '[android-text-smoke]')
+        if: env.DUALMIND_CI_EXPO_TRANSPORT != '1' && github.event_name == 'push' && github.event.repository.private == false && env.DUALMIND_ANDROID_QA == '1' && contains(github.event.head_commit.message, '[android-text-smoke]')
         timeout-minutes: 18
         run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk --text-turn
+
+      - name: Smoke-test isolated Expo transport on Android
+        if: env.DUALMIND_CI_EXPO_TRANSPORT == '1'
+        timeout-minutes: 18
+        run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk --text-transport
