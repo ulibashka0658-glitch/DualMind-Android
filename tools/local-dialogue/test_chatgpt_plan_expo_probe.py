@@ -4,7 +4,7 @@ import socket
 import threading
 import unittest
 
-from chatgpt_plan_expo_probe import EXPECTED_REQUEST, TEXT, HeldTextProbeHandler, TextProbeHandler
+from chatgpt_plan_expo_probe import EXPECTED_REQUEST, TEXT, CiTextProbeHandler, HeldTextProbeHandler, TextProbeHandler
 from expo_loopback_probe import ProbeServer
 
 
@@ -70,6 +70,50 @@ class ChatGptPlanExpoProbeTest(unittest.TestCase):
                         self.assertRegex(wire.readline(), rb"^HTTP/1\.[01] 400 ")
             finally:
                 worker.join(timeout=2)
+
+    def exercise_ci_fixture(self, handler, requests):
+        events = []
+
+        class RecordingHandler(handler):
+            def report(self, event_name):
+                events.append(event_name)
+
+        with ProbeServer(("127.0.0.1", 0), lifetime=2, handler=RecordingHandler) as server:
+            worker = threading.Thread(target=server.run, daemon=True)
+            worker.start()
+            codes = []
+            try:
+                for method, path, body, headers in requests:
+                    conn = http.client.HTTPConnection(*server.server_address, timeout=1)
+                    try:
+                        conn.request(method, path, body=body, headers=headers)
+                        result = conn.getresponse()
+                        codes.append(result.status)
+                        result.read()
+                    finally:
+                        conn.close()
+            finally:
+                worker.join(timeout=3)
+                self.assertFalse(worker.is_alive())
+        return codes, events
+
+    def test_isolated_ci_heartbeat_precedes_completed_frame(self):
+        self.assertEqual(self.exercise_ci_fixture(CiTextProbeHandler, [
+            ("GET", "/ci-ready", None, {}),
+            ("POST", "/completed", json.dumps(EXPECTED_REQUEST), {"Content-Type": "application/json"}),
+        ]), ([204, 200], ["ci-ready", "request-seen", "completed-frame-sent"]))
+
+    def test_ci_heartbeat_refuses_credentials_and_post_cannot_skip_it(self):
+        self.assertEqual(self.exercise_ci_fixture(CiTextProbeHandler, [
+            ("GET", "/ci-ready", None, {"Cookie": "synthetic=1"}),
+            ("POST", "/completed", json.dumps(EXPECTED_REQUEST), {"Content-Type": "application/json"}),
+        ]), ([400, 409], ["request-seen", "request-refused"]))
+
+    def test_regular_fixture_has_no_heartbeat(self):
+        self.assertEqual(self.exercise_ci_fixture(TextProbeHandler, [
+            ("GET", "/ci-ready", None, {}),
+            ("POST", "/completed", json.dumps(EXPECTED_REQUEST), {"Content-Type": "application/json"}),
+        ]), ([501, 200], ["request-seen", "completed-frame-sent"]))
 
     def observe_held_connection(self, *, close_client, server_timeout=2, peer_deadline=0.15):
         events = []

@@ -265,9 +265,12 @@ def check_provider():
 
 
 @contextmanager
-def text_fixture(*, hold_open=False):
+def text_fixture(*, hold_open=False, ci_ready=False):
     fixture = Path(__file__).parent / "local-dialogue" / "chatgpt_plan_expo_probe.py"
-    args = [sys.executable, "-B", str(fixture), *(["--hold-open"] if hold_open else [])]
+    if hold_open and ci_ready:
+        raise ValueError("Held stream and CI readiness modes are separate")
+    flags = ["--hold-open"] if hold_open else ["--ci-ready"] if ci_ready else []
+    args = [sys.executable, "-B", str(fixture), *flags]
     with tempfile.TemporaryFile() as output:
         server = subprocess.Popen(args, stdout=output, stderr=output)
 
@@ -332,11 +335,11 @@ def transport_crash_state():
 def transport_fixture_counts(log):
     lines = log.splitlines()
     return tuple(lines.count(f"local-text: {event}") for event in
-                 ("request-seen", "request-refused", "completed-frame-sent"))
+                 ("ci-ready", "request-seen", "request-refused", "completed-frame-sent"))
 
 
 def check_text_transport():
-    with text_fixture() as read:
+    with text_fixture(ci_ready=True) as read:
         try:
             output = adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
             start = transport_start_state(output)
@@ -366,15 +369,15 @@ def check_text_transport():
                 continue
             if "guard-refused" in last or "failed" in last:
                 raise RuntimeError(f"Android Expo transport did not complete: {last}")
-            seen, refused, frames = transport_fixture_counts(read())
-            if last == ["started", "completed"] and (seen, refused, frames) == (1, 0, 1):
+            ready, seen, refused, frames = transport_fixture_counts(read())
+            if last == ["started", "completed"] and (ready, seen, refused, frames) == (1, 1, 0, 1):
                 print("PASS: isolated Android Expo client verified the reply from the local fixture", flush=True)
                 return
             time.sleep(1)
-        seen, refused, frames = transport_fixture_counts(read())
+        ready, seen, refused, frames = transport_fixture_counts(read())
         status = transport_crash_state()
         raise RuntimeError(f"No matching Expo transport result: app={last}; process_seen={process_seen}; "
-                           f"log_reads={log_reads}; crash={status}; fixture requests={seen}; "
+                           f"log_reads={log_reads}; crash={status}; fixture ready={ready}; fixture requests={seen}; "
                            f"fixture refused={refused}; fixture frames={frames}")
 
 

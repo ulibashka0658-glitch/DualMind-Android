@@ -104,11 +104,39 @@ class HeldTextProbeHandler(TextProbeHandler):
     hold_open = True
 
 
+class CiTextProbeHandler(TextProbeHandler):
+    def do_POST(self):
+        if not getattr(self.server, "ci_ready_seen", False):
+            self.close_connection = True
+            self.report("request-seen")
+            self.report("request-refused")
+            self.send_error(409)
+            return
+        super().do_POST()
+
+    def do_GET(self):
+        self.close_connection = True
+        sizes = self.headers.get_all("Content-Length", [])
+        if (self.path != "/ci-ready" or sizes not in ([], ["0"])
+                or any(name in self.headers for name in (
+                    "Authorization", "Proxy-Authorization", "Cookie", "Transfer-Encoding"))):
+            self.send_error(400)
+            return
+        self.send_response(204)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.flush()
+        self.server.ci_ready_seen = True
+        self.report("ci-ready")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--hold-open", action="store_true", help="Send one SSE chunk and observe peer close")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--hold-open", action="store_true", help="Send one SSE chunk and observe peer close")
+    mode.add_argument("--ci-ready", action="store_true", help="Allow the isolated CI readiness check")
     args = parser.parse_args()
-    handler = HeldTextProbeHandler if args.hold_open else TextProbeHandler
+    handler = HeldTextProbeHandler if args.hold_open else CiTextProbeHandler if args.ci_ready else TextProbeHandler
     with ProbeServer(("127.0.0.1", 18766), handler=handler) as server:
         print("Local text QA ready; exits after two connections or 120 seconds.", flush=True)
         server.run()
