@@ -1,5 +1,8 @@
 """Loopback-only fixture for checkExpoLocalTextTurn; accepts no actual chat data."""
+import argparse
 import json
+import select
+import socket
 
 from expo_loopback_probe import ProbeHandler, ProbeServer
 
@@ -17,6 +20,9 @@ def event(payload):
 
 
 class TextProbeHandler(ProbeHandler):
+    hold_open = False
+    peer_deadline = 6
+
     def do_POST(self):
         self.close_connection = True
         lengths = self.headers.get_all("Content-Length", [])
@@ -37,10 +43,11 @@ class TextProbeHandler(ProbeHandler):
             self.send_error(400)
             return
 
-        wire = event({
+        delta = event({
             "type": "response.output_text.delta", "sequence_number": 1,
             "item_id": "msg_fixture", "output_index": 0, "content_index": 0, "delta": TEXT,
-        }) + event({
+        })
+        completed = event({
             "type": "response.completed", "sequence_number": 2,
             "response": {"status": "completed", "output": [{
                 "type": "message", "status": "completed", "role": "assistant", "id": "msg_fixture",
@@ -49,14 +56,38 @@ class TextProbeHandler(ProbeHandler):
         })
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Content-Length", str(len(wire)))
+        self.send_header("Content-Length", str(len(delta) + len(completed)))
         self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(wire)
+        self.wfile.write(delta)
+        if not self.hold_open:
+            self.wfile.write(completed)
+            return
+        self.wfile.flush()
+        self.report("first-chunk")
+        # Never send the terminal event in this mode. A close after server expiry is not a pass.
+        closed = False
+        try:
+            readable, _, _ = select.select([self.connection], [], [], self.peer_deadline)
+            closed = bool(readable) and not self.connection.recv(1, socket.MSG_PEEK)
+        except ConnectionResetError:
+            closed = True
+        self.report("peer-closed" if closed and not self.server.timed_out else "peer-close-not-observed")
+
+    def report(self, event_name):
+        print(f"local-text: {event_name}", flush=True)
+
+
+class HeldTextProbeHandler(TextProbeHandler):
+    hold_open = True
 
 
 def main():
-    with ProbeServer(("127.0.0.1", 18766), handler=TextProbeHandler) as server:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hold-open", action="store_true", help="Send one SSE chunk and observe peer close")
+    args = parser.parse_args()
+    handler = HeldTextProbeHandler if args.hold_open else TextProbeHandler
+    with ProbeServer(("127.0.0.1", 18766), handler=handler) as server:
         print("Local text QA ready; exits after two connections or 120 seconds.", flush=True)
         server.run()
 

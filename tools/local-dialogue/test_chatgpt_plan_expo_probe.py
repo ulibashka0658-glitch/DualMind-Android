@@ -3,7 +3,7 @@ import json
 import threading
 import unittest
 
-from chatgpt_plan_expo_probe import EXPECTED_REQUEST, TEXT, TextProbeHandler
+from chatgpt_plan_expo_probe import EXPECTED_REQUEST, TEXT, HeldTextProbeHandler, TextProbeHandler
 from expo_loopback_probe import ProbeServer
 
 
@@ -43,3 +43,51 @@ class ChatGptPlanExpoProbeTest(unittest.TestCase):
         ):
             with self.subTest(length=len(body)):
                 self.assertEqual(self.send(body)[0], 400)
+
+    def observe_held_connection(self, *, close_client, server_timeout=2, peer_deadline=0.15):
+        events = []
+
+        class RecordingHeldHandler(HeldTextProbeHandler):
+            def report(self, event_name):
+                events.append(event_name)
+
+        RecordingHeldHandler.peer_deadline = peer_deadline
+        with ProbeServer(("127.0.0.1", 0), lifetime=3, request_timeout=server_timeout,
+                         handler=RecordingHeldHandler) as server:
+            worker = threading.Thread(target=server.handle_request, daemon=True)
+            worker.start()
+            connection = http.client.HTTPConnection(*server.server_address, timeout=1)
+            response = None
+            try:
+                connection.request("POST", "/completed", body=json.dumps(EXPECTED_REQUEST).encode(),
+                                   headers={"Content-Type": "application/json"})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                while True:
+                    line = response.fp.readline()
+                    self.assertTrue(line, "fixture closed before its first complete SSE frame")
+                    if line == b"\n":
+                        break
+                    event = json.loads(line[6:])
+                    self.assertEqual(event["type"], "response.output_text.delta")
+                if close_client:
+                    response.close()
+                    connection.close()
+                worker.join(timeout=2)
+                self.assertFalse(worker.is_alive())
+                return events
+            finally:
+                if response:
+                    response.close()
+                connection.close()
+                worker.join(timeout=2)
+
+    def test_held_probe_reports_peer_close_after_delta(self):
+        self.assertEqual(self.observe_held_connection(close_client=True, peer_deadline=1),
+                         ["first-chunk", "peer-closed"])
+
+    def test_open_client_and_server_shutdown_are_not_reported_as_peer_close(self):
+        self.assertEqual(self.observe_held_connection(close_client=False),
+                         ["first-chunk", "peer-close-not-observed"])
+        self.assertEqual(self.observe_held_connection(close_client=False, server_timeout=0.2, peer_deadline=1),
+                         ["first-chunk", "peer-close-not-observed"])
