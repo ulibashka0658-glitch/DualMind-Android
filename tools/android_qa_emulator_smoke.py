@@ -109,6 +109,26 @@ def hierarchy(*, dump_timeout=15):
             print(f"QA hierarchy cleanup failed: {type(error).__name__}", file=sys.stderr)
 
 
+def wait_for_software_qa_window(*, timeout=45):
+    # am start -W can time out while the app is still opening under TCG.
+    # A launcher or system window is not permission to start driving the UI.
+    deadline = time.monotonic() + timeout
+    status = "unknown"
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            windows = adb("shell", "dumpsys", "window", "displays", timeout=min(remaining, 6))
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            status = "window-focus-unavailable"
+        else:
+            focus = re.search(r"^\s*mCurrentFocus=Window\{[^\n]*?\su0\s+([^/\s}]+)/", windows, re.M)
+            if focus and focus.group(1) == QA:
+                print("QA window is focused; reading initial hierarchy", flush=True)
+                return
+            status = "other-window-focused" if focus else "no-focused-app-window"
+        time.sleep(min(2, max(0, deadline - time.monotonic())))
+    raise RuntimeError(f"QA app did not reach foreground on software emulator ({status})")
+
+
 def first_software_hierarchy():
     # A cold start on TCG may starve UiAutomator even after am start -W.
     # Retry only this read, never a tap or an HTTP request.
@@ -150,8 +170,15 @@ def find(labels, *, software_cold_start=False):
     if not dimensions:
         raise RuntimeError("Missing emulator viewport")
     width, height = map(int, dimensions[-1])
+    if software_cold_start:
+        wait_for_software_qa_window()
     for attempt in range(12):
-        tree = first_software_hierarchy() if software_cold_start and attempt == 0 else hierarchy()
+        if software_cold_start and attempt == 0:
+            tree = first_software_hierarchy()
+        elif software_cold_start and attempt == 1:
+            tree = hierarchy(dump_timeout=30)
+        else:
+            tree = hierarchy()
         if not any(node.get("package") == QA for node in tree.iter("node")):
             time.sleep(1)
             continue

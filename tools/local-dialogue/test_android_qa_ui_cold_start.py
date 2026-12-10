@@ -57,10 +57,12 @@ class InitialSoftwareHierarchyTest(unittest.TestCase):
         with (patch.object(smoke, "adb", return_value="Physical size: 1080x2000"),
               patch.object(smoke, "hierarchy", return_value=result) as standard,
               patch.object(smoke, "first_software_hierarchy", return_value=result) as cold,
+              patch.object(smoke, "wait_for_software_qa_window") as focus,
               patch.object(smoke, "input_event") as keys):
             self.assertEqual(smoke.find(smoke.DIAGNOSTICS, software_cold_start=True), (15, 17))
             self.assertEqual(smoke.find(smoke.DIAGNOSTICS), (15, 17))
             cold.assert_called_once()
+            focus.assert_called_once()
             standard.assert_called_once()
             keys.assert_not_called()
 
@@ -70,3 +72,42 @@ class InitialSoftwareHierarchyTest(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired) as ctx:
                 smoke.hierarchy(dump_timeout=30)
         self.assertIs(ctx.exception, self.dump_timeout)
+
+    def test_waits_until_qa_owns_the_focused_window(self):
+        launcher = "mCurrentFocus=Window{1 u0 com.android.launcher3/.Launcher}"
+        qa = "mCurrentFocus=Window{2 u0 com.danemadsen.maid.qa/.MainActivity}"
+        with (patch.object(smoke, "adb", side_effect=[launcher, qa]) as windows,
+              patch.object(smoke.time, "sleep") as pause):
+            smoke.wait_for_software_qa_window()
+        self.assertEqual(windows.call_count, 2)
+        self.assertEqual(windows.call_args.args, ("shell", "dumpsys", "window", "displays"))
+        self.assertLessEqual(windows.call_args.kwargs["timeout"], 6)
+        pause.assert_called_once()
+
+    def test_does_not_read_hierarchy_when_qa_never_gets_focus(self):
+        launcher = "mCurrentFocus=Window{1 u0 com.android.launcher3/.Launcher}"
+        with (patch.object(smoke, "adb", side_effect=["1080x2000", launcher]),
+              patch.object(smoke.time, "monotonic", side_effect=[0, 0, 45, 45]),
+              patch.object(smoke.time, "sleep"),
+              patch.object(smoke, "first_software_hierarchy") as tree,
+              patch.object(smoke, "input_event") as keys):
+            with self.assertRaisesRegex(RuntimeError, "other-window-focused"):
+                smoke.find(smoke.DIAGNOSTICS, software_cold_start=True)
+            tree.assert_not_called()
+            keys.assert_not_called()
+
+    def test_second_initial_dump_gets_room_when_first_contains_no_qa_node(self):
+        launcher = ET.fromstring('<hierarchy><node package="com.android.launcher3"/></hierarchy>')
+        qa = ET.fromstring(
+            '<hierarchy><node package="com.danemadsen.maid.qa" text="Diagnostics and connection" '
+            'clickable="true" enabled="true" bounds="[10,12][20,22]"/></hierarchy>'
+        )
+        with (patch.object(smoke, "adb", return_value="1080x2000"),
+              patch.object(smoke, "wait_for_software_qa_window"),
+              patch.object(smoke.time, "sleep"),
+              patch.object(smoke, "first_software_hierarchy", return_value=launcher),
+              patch.object(smoke, "hierarchy", return_value=qa) as dump,
+              patch.object(smoke, "input_event") as keys):
+            self.assertEqual(smoke.find(smoke.DIAGNOSTICS, software_cold_start=True), (15, 17))
+            dump.assert_called_once_with(dump_timeout=30)
+            keys.assert_not_called()
