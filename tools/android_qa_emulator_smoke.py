@@ -251,6 +251,22 @@ def expo_rsa_activity_state(pid):
     }["wm_on_create_called" in events, "wm_on_resume_called" in events]
 
 
+def expo_rsa_bundle_phases(pid):
+    if not pid:
+        return "no-qa-process"
+    try:
+        log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "DualMindQaRn:I", timeout=5)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return "bundle-log-unavailable"
+    prefix = rf"^I/DualMindQaRn\s*\(\s*{re.escape(pid)}\s*\):[ \t]*"
+    return re.findall(prefix + r"(listener-installed|bundle-start|bundle-end)[ \t]*$", log, re.M)[-12:]
+
+
+def log_expo_rsa_startup(pid):
+    print(f"Expo RSA native React phases: {expo_rsa_bundle_phases(pid)}", flush=True)
+    print(f"Expo RSA lifecycle: {expo_rsa_activity_state(pid)}", flush=True)
+
+
 def check_expo_rsa_runtime():
     """Collect ordered startup evidence and verify RSA without a network fixture."""
     start = adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
@@ -272,14 +288,16 @@ def check_expo_rsa_runtime():
                           timeout=min(6, max(0.1, deadline - time.monotonic())))
                 phases = expo_rsa_phases(log, pid)
                 if phases == expected:
-                    print(f"Expo RSA lifecycle: {expo_rsa_activity_state(pid)}", flush=True)
+                    log_expo_rsa_startup(pid)
                     print("PASS: isolated Expo RSA verified the fixture and rejected changed data without network", flush=True)
                     return
                 if phases != expected[:len(phases)]:
+                    log_expo_rsa_startup(pid)
                     raise RuntimeError(f"Unexpected isolated Expo RSA phases: {phases}")
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             pass
         time.sleep(1)
+    print(f"Expo RSA native React phases: {expo_rsa_bundle_phases(last_pid)}", flush=True)
     raise RuntimeError(f"Isolated Expo RSA did not finish: phases={phases}, "
                        f"activity={expo_rsa_activity_state(last_pid)}, crash={transport_crash_state()}")
 

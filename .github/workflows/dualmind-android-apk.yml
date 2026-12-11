@@ -53,6 +53,9 @@ jobs:
         run: python3 -B tools/local-dialogue/stage_ci_expo_transport.py
       - name: Generate Android project
         run: CI=1 yarn prebuild --no-install
+      - name: Stage native React startup observer for isolated RSA QA
+        if: env.DUALMIND_CI_ANDROID_RSA_EXPO == '1'
+        run: python3 -B tools/local-dialogue/stage_ci_expo_rsa_trace.py
       - name: Build standalone test APK
         working-directory: android
         run: bash gradlew :app:assembleRelease --no-daemon --stacktrace

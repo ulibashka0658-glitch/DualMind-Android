@@ -42,7 +42,7 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
         expected = ["entry", "mounted", "guarded", "verified"]
         foreign = log(43, ["failed"])
         with patch.object(smoke, "adb", side_effect=["Starting: Intent {}\n", "42\n",
-                                                     log(42, expected) + "\n" + foreign, ""]) as command:
+                                                     log(42, expected) + "\n" + foreign, "", ""]) as command:
             with redirect_stdout(io.StringIO()) as output:
                 smoke.check_expo_rsa_runtime()
             self.assertIn("without network", output.getvalue())
@@ -51,7 +51,8 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
         for phases in [["entry", "verified"], ["entry", "mounted", "refused"], expected + ["verified"]]:
             with self.subTest(phases=phases), patch.object(smoke, "adb",
                   side_effect=["Starting: Intent {}\n", "42\n", log(42, phases)]):
-                with self.assertRaisesRegex(RuntimeError, "Unexpected isolated Expo RSA phases"):
+                with patch.object(smoke, "log_expo_rsa_startup"), self.assertRaisesRegex(
+                        RuntimeError, "Unexpected isolated Expo RSA phases"):
                     smoke.check_expo_rsa_runtime()
 
     def test_activity_evidence_requires_the_exact_pid_and_component(self):
@@ -88,7 +89,20 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
     def test_expired_expo_launch_reports_native_activity_separately_from_js(self):
         lifecycle = f"I/wm_on_create_called(  42): [19,{smoke.QA}.MainActivity,performCreate,53]"
         with patch.object(smoke, "adb", side_effect=[
-                "Starting: Intent {}\n", "42", "", lifecycle, ""]), patch.object(
+                "Starting: Intent {}\n", "42", "", "I/DualMindQaRn(42): bundle-start\n", lifecycle, ""]), patch.object(
                 smoke.time, "monotonic", side_effect=[100, 101, 102, 186]), patch.object(smoke.time, "sleep"):
             with self.assertRaisesRegex(RuntimeError, r"phases=\[\], activity=activity-created, crash=no-qa-crash-marker"):
                 smoke.check_expo_rsa_runtime()
+
+    def test_native_rn_evidence_accepts_only_exact_pid_tag_and_known_markers(self):
+        log = "\n".join([
+            "I/DualMindQaRn (   42): listener-installed",
+            "I/DualMindQaRn (  420): bundle-end",
+            "I/DualMindQaRnFake(42): bundle-end",
+            "I/DualMindQaRn (   42): bundle-start",
+            "I/DualMindQaRn (   42): bundle-end with arbitrary details",
+        ])
+        with patch.object(smoke, "adb", return_value=log):
+            self.assertEqual(smoke.expo_rsa_bundle_phases("42"), ["listener-installed", "bundle-start"])
+        with patch.object(smoke, "adb", side_effect=subprocess.TimeoutExpired("logcat", 5)):
+            self.assertEqual(smoke.expo_rsa_bundle_phases("42"), "bundle-log-unavailable")
