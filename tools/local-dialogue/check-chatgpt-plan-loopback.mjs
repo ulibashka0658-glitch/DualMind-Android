@@ -1022,3 +1022,25 @@ test("SIWC revoking during key fetch aborts the signed OAuth attempt before cata
   await assert.rejects(session.loadAuthorizedCatalog(async () => { catalogRequests++; }), /plan access unavailable/);
   assert.equal(catalogRequests, 0);
 });
+
+test("SIWC passes only selected RSA public bytes and the signed input to the native provider interface", async () => {
+  const { jwk, token } = await signingFixture();
+  const controller = new AbortController();
+  const [header, payload, signature] = token.split(".");
+  let used = 0;
+  const verify = createChatGptIdSignatureVerifier({
+    request: async () => jwksResponse([jwk]),
+    async verifyRs256(input, signal) {
+      used++;
+      assert.equal(signal, controller.signal);
+      assert.deepEqual(Buffer.from(input.modulus), Buffer.from(jwk.n, "base64url"));
+      assert.deepEqual(Buffer.from(input.exponent), Buffer.from(jwk.e, "base64url"));
+      assert.deepEqual(Buffer.from(input.signature), Buffer.from(signature, "base64url"));
+      assert.equal(Buffer.from(input.data).toString("ascii"), header + "." + payload);
+      const key = await webcrypto.subtle.importKey("jwk", jwk, signingAlgorithm, false, ["verify"]);
+      return webcrypto.subtle.verify(signingAlgorithm.name, key, input.signature, input.data);
+    },
+  });
+  assert.deepEqual(await verify(token, controller.signal), claimsFixture);
+  assert.equal(used, 1);
+});

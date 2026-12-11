@@ -25,6 +25,7 @@ jobs:
           classes="$(mktemp -d)"
           javac --release 11 -d "$classes" tools/local-dialogue/android-loopback-qa/*.java
           java -cp "$classes" LoopbackBrowserQaSmoke
+          java -cp "$classes" ChatGptPlanRsaVerifierSmoke
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:

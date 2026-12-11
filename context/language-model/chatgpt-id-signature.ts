@@ -7,11 +7,19 @@ const MAX_TOKEN = 16 * 1024;
 const MAX_JWKS = 64 * 1024;
 const ALGORITHM = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 type RecordValue = Record<string, unknown>;
+type RsaVerify = (input: {
+  modulus: Uint8Array;
+  exponent: Uint8Array;
+  data: Uint8Array;
+  signature: Uint8Array;
+}, signal?: AbortSignal) => Promise<boolean>;
 type Adapters = {
   request: (url: string, init: RequestInit) =>
     Promise<BoundedStreamResponse & Pick<Response, "url" | "redirected">>;
-  subtle: Pick<SubtleCrypto, "importKey" | "verify">;
-};
+} & (
+  | { subtle: Pick<SubtleCrypto, "importKey" | "verify">; verifyRs256?: never }
+  | { verifyRs256: RsaVerify; subtle?: never }
+);
 
 function object(value: unknown): RecordValue {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
@@ -54,7 +62,7 @@ function selectKey(jwks: RecordValue, kid: string) {
   const n = decode(key.n), e = decode(key.e);
   if (n.length < 256 || n.length > 512 || n[0] === 0 || (n.length === 256 && n[0] < 128) ||
       e[0] === 0 || !(e[e.length - 1] & 1) || (e.length === 1 && e[0] === 1)) throw new Error();
-  return { jwk: { kty: "RSA", n: key.n, e: key.e }, signatureBytes: n.length };
+  return { jwk: { kty: "RSA", n: key.n, e: key.e }, modulus: n, exponent: e };
 }
 
 /**
@@ -65,10 +73,11 @@ function selectKey(jwks: RecordValue, kid: string) {
 export function createChatGptIdSignatureVerifier(adapters: Adapters) {
   return async (token: string, signal?: AbortSignal): Promise<RecordValue> => {
     try {
-      if (signal?.aborted || typeof token !== "string" || token.length > MAX_TOKEN ||
-          typeof adapters.subtle?.importKey !== "function" || typeof adapters.subtle.verify !== "function") {
-        throw new Error();
-      }
+      if (signal?.aborted || typeof token !== "string" || token.length > MAX_TOKEN) throw new Error();
+      const nativeVerify = adapters.verifyRs256;
+      const subtle = adapters.subtle;
+      if (typeof nativeVerify !== "function" &&
+          (typeof subtle?.importKey !== "function" || typeof subtle.verify !== "function")) throw new Error();
       requireChatGptPlanTextRuntime();
       const parts = token.split(".");
       if (parts.length !== 3 || parts[0].length > 1024) throw new Error();
@@ -92,12 +101,18 @@ export function createChatGptIdSignatureVerifier(adapters: Adapters) {
         return response;
       }, { timeoutMs: 5000, wireLimit: MAX_JWKS, signal, expectedContentType: "application/json" });
       if (signal?.aborted) throw new Error();
-      const { jwk, signatureBytes } = selectKey(jsonObject(bytes), header.kid);
-      if (signatureBytes !== signature.length) throw new Error();
-      const key = await adapters.subtle.importKey("jwk", jwk, ALGORITHM, false, ["verify"]);
-      if (signal?.aborted) throw new Error();
-      const valid = await adapters.subtle.verify(ALGORITHM.name, key, signature,
-        new TextEncoder().encode(encodedHeader + "." + encodedPayload));
+      const { jwk, modulus, exponent } = selectKey(jsonObject(bytes), header.kid);
+      if (modulus.length !== signature.length) throw new Error();
+      const data = new TextEncoder().encode(encodedHeader + "." + encodedPayload);
+      let valid: boolean;
+      if (nativeVerify) {
+        valid = await nativeVerify({ modulus, exponent, signature, data }, signal);
+      } else {
+        if (!subtle) throw new Error();
+        const key = await subtle.importKey("jwk", jwk, ALGORITHM, false, ["verify"]);
+        if (signal?.aborted) throw new Error();
+        valid = await subtle.verify(ALGORITHM.name, key, signature, data);
+      }
       if (valid !== true || signal?.aborted) throw new Error();
       return jsonObject(payload);
     } catch {
