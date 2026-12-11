@@ -54,6 +54,8 @@ class ProbeHandler(BaseHTTPRequestHandler):
 
 
 class ProbeServer(HTTPServer):
+    max_connections = 2
+
     def __init__(self, address, *, lifetime=120, request_timeout=8, handler=ProbeHandler):
         super().__init__(address, handler)
         self.deadline = time.monotonic() + lifetime
@@ -86,7 +88,7 @@ class ProbeServer(HTTPServer):
             timer.join()
 
     def run(self):
-        while self.count < 2:
+        while self.count < self.max_connections:
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
                 break
