@@ -523,6 +523,7 @@ test("SIWC catalog will not open a stale transport after a synchronous abort lis
 async function makePlanSessionFixture({
   subject = "fixture-user", clientId = "fixture-client", scopes = "chatgpt.tokens.use.direct resource.invoke",
   issuer = "https://auth.openai.com", deny = false, signature,
+  tokenFields, tokenUrl, nowSeconds = () => 100,
 } = {}) {
   let issued = 0;
   const attempt = createChatGptOAuthAttempt({
@@ -535,12 +536,14 @@ async function makePlanSessionFixture({
   const claims = { iss: issuer, aud: clientId, sub: subject, nonce: started.nonce, exp: 140 };
   let opens = 0;
   const adapters = {
-    nowSeconds: () => 100,
+    nowSeconds,
     request: async () => {
       opens++;
-      return new Response(JSON.stringify({ scope: scopes, id_token: "fixture-signed-id" }), {
+      const response = new Response(JSON.stringify({ scope: scopes, id_token: "fixture-signed-id", ...tokenFields }), {
         headers: { "content-type": "application/json" },
       });
+      if (tokenUrl) Object.defineProperty(response, "url", { value: tokenUrl });
+      return response;
     },
     verifySignature: token => {
       assert.equal(token, "fixture-signed-id");
@@ -727,4 +730,118 @@ test("SIWC model transport does not pass redirected or foreign responses back to
     });
     assert.equal(closed, 1);
   }
+});
+
+const tokenEndpoint = "https://auth.openai.com/api/accounts/oauth/token";
+const grantFields = { token_type: "Bearer", access_token: "fixture.grant", expires_in: 20 };
+
+function grantSignIn(session, fixture, consent = new AbortController().signal) {
+  return session.finishSignIn(fixture.attempt, fixture.callback, { approved: true, signal: consent },
+    fixture.adapters, undefined, { capturePlanAccess: true });
+}
+
+function grantResponse() {
+  const local = catalogResponse("grant");
+  return { ok: local.ok, status: local.status, headers: local.headers, body: local.body,
+    url: modelEndpoint, redirected: false };
+}
+
+test("SIWC only uses an opt-in, verified in-memory grant and refuses it at expiry", async () => {
+  let now = 100;
+  const fixture = await makePlanSessionFixture({ tokenUrl: tokenEndpoint, tokenFields: grantFields, nowSeconds: () => now });
+  const session = createChatGptPlanCatalogSession();
+  let requests = 0;
+  const request = async (url, init) => {
+    requests++;
+    assert.equal(url, modelEndpoint);
+    assert.equal(init.headers.Authorization, "Bearer fixture.grant");
+    return grantResponse();
+  };
+  await assert.rejects(session.loadAuthorizedCatalog(request), /plan access unavailable/);
+  assert.equal(await grantSignIn(session, fixture), "verified");
+  now = 119;
+  assert.deepEqual(await session.loadAuthorizedCatalog(request), [{ slug: "fixture:grant", displayName: "grant" }]);
+  now = 120;
+  await assert.rejects(session.loadAuthorizedCatalog(request));
+  assert.equal(requests, 1);
+});
+
+test("SIWC grants never reach catalog for wrong origin, scope, validity or failed identity", async () => {
+  for (const options of [
+    { tokenUrl: "https://fixture.invalid/token" },
+    { scopes: "resource.invoke" },
+    { tokenFields: { ...grantFields, token_type: "Basic" } },
+    { tokenFields: { ...grantFields, access_token: "fixture.grant\n" } },
+    { tokenFields: { ...grantFields, expires_in: "20" } },
+    { tokenFields: { ...grantFields, expires_in: -1 } },
+    { tokenFields: { ...grantFields, expires_in: Number.MAX_SAFE_INTEGER } },
+    { signature: async () => { throw new Error("bad signature"); } },
+    { signature: async claims => ({ ...claims, nonce: "another" }) },
+  ]) {
+    const f = await makePlanSessionFixture({ tokenUrl: tokenEndpoint, tokenFields: grantFields, ...options });
+    const session = createChatGptPlanCatalogSession();
+    await assert.rejects(grantSignIn(session, f));
+    let requests = 0;
+    await assert.rejects(session.loadAuthorizedCatalog(async () => { requests++; }), /plan access unavailable/);
+    assert.equal(requests, 0);
+  }
+});
+
+test("SIWC replacement and revocation cannot reuse the previous grant", async () => {
+  const session = createChatGptPlanCatalogSession();
+  const consent = new AbortController();
+  const first = await makePlanSessionFixture({ tokenUrl: tokenEndpoint, tokenFields: grantFields });
+  const second = await makePlanSessionFixture({ subject: "another", tokenUrl: tokenEndpoint,
+    tokenFields: { ...grantFields, access_token: "fixture.replacement" } });
+  assert.equal(await grantSignIn(session, first), "verified");
+  const pendingRequest = session.loadAuthorizedCatalog(async () => {
+    assert.fail("superseded grant must not send");
+  });
+  const pendingRejection = assert.rejects(pendingRequest);
+  assert.equal(await grantSignIn(session, second, consent.signal), "verified");
+  await pendingRejection;
+  let requests = 0;
+  const request = async (_url, init) => {
+    requests++;
+    assert.equal(init.headers.Authorization, "Bearer fixture.replacement");
+    return grantResponse();
+  };
+  await session.loadAuthorizedCatalog(request);
+  consent.abort();
+  await assert.rejects(session.loadAuthorizedCatalog(request), /plan access unavailable/);
+  assert.equal(requests, 1);
+});
+
+test("SIWC revocation during delayed identity verification never makes the grant available", async () => {
+  const consent = new AbortController();
+  let release, enter;
+  const awaitingSignature = new Promise(resolve => { enter = resolve; });
+  const fixture = await makePlanSessionFixture({ tokenUrl: tokenEndpoint, tokenFields: grantFields,
+    signature: claims => new Promise(resolve => { release = () => resolve(claims); enter(); }),
+  });
+  const session = createChatGptPlanCatalogSession();
+  const rejected = assert.rejects(grantSignIn(session, fixture, consent.signal), /sign-in canceled/);
+  await awaitingSignature;
+  consent.abort();
+  await rejected;
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  let requests = 0;
+  await assert.rejects(session.loadAuthorizedCatalog(async () => { requests++; }), /plan access unavailable/);
+  assert.equal(requests, 0);
+});
+
+test("SIWC discards an expired grant during verification and never captures on identity-only sign-in", async () => {
+  const session = createChatGptPlanCatalogSession();
+  let elapsed = 100;
+  const delayed = await makePlanSessionFixture({
+    tokenUrl: tokenEndpoint, tokenFields: grantFields, nowSeconds: () => elapsed,
+    signature: async claims => { elapsed = 120; return claims; },
+  });
+  const neverSend = async () => { assert.fail("must not send"); };
+  await assert.rejects(grantSignIn(session, delayed), /access grant expired/);
+  await assert.rejects(session.loadAuthorizedCatalog(neverSend), /plan access unavailable/);
+  const old = await makePlanSessionFixture({ tokenUrl: tokenEndpoint, tokenFields: grantFields });
+  await session.finishSignIn(old.attempt, old.callback, { approved: true, signal: new AbortController().signal }, old.adapters);
+  await assert.rejects(session.loadAuthorizedCatalog(neverSend), /plan access unavailable/);
 });

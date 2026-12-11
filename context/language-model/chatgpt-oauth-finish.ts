@@ -5,10 +5,16 @@ import { exchangeAndStoreChatGptIdentity } from "./chatgpt-oauth-identity";
 const MAX_TOKEN_BYTES = 64 * 1024;
 const EXCHANGE_TIMEOUT_MS = 30_000;
 type IdentityDependencies = Parameters<typeof exchangeAndStoreChatGptIdentity>[1];
+type PlanAccess = Readonly<{
+  scopes: readonly string[];
+  expiresAtSeconds: number;
+  accessToken: string;
+}>;
 type Dependencies = Omit<IdentityDependencies, "exchange" | "saveIdentity"> & {
   request: (url: string, init: RequestInit) => Promise<Response>;
   // Synchronous publication only. An async store must stage and guard its own commit.
-  commitIdentity: (identity: Parameters<IdentityDependencies["saveIdentity"]>[0]) => undefined;
+  capturePlanAccess?: boolean;
+  commitIdentity: (identity: Parameters<IdentityDependencies["saveIdentity"]>[0], access?: PlanAccess) => undefined;
 };
 
 function checkActive(signal: AbortSignal) {
@@ -38,8 +44,10 @@ function awaitAbortable<T>(signal: AbortSignal, work: () => Promise<T>, discard?
   });
 }
 
-async function parseTokenResponse(response: Response, signal: AbortSignal): Promise<{ idToken: string }> {
-  if (!response.ok || response.redirected ||
+async function parseTokenResponse(
+  response: Response, signal: AbortSignal, grant?: { expectedUrl: string; startedAt: number },
+): Promise<{ idToken: string; access?: PlanAccess }> {
+  if (!response.ok || response.redirected || (grant && response.url !== grant.expectedUrl) ||
       response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json" ||
       !response.body || signal.aborted) {
     if (response.body) void response.body.cancel().catch(() => undefined);
@@ -72,7 +80,24 @@ async function parseTokenResponse(response: Response, signal: AbortSignal): Prom
         typeof fields.id_token !== "string") {
       throw new Error("ChatGPT plan permission or identity missing");
     }
-    return { idToken: fields.id_token };
+    if (!grant) return { idToken: fields.id_token };
+    const { access_token: accessToken, expires_in: duration, token_type: kind } = fields;
+    if (typeof kind !== "string" || kind.toLowerCase() !== "bearer" ||
+        typeof accessToken !== "string" || accessToken.length > 8192 ||
+        !/^[A-Za-z0-9._~+/-]+=*$/.test(accessToken) || /[\s\u0000-\u001f\u007f]/u.test(accessToken) ||
+        typeof duration !== "number" || !Number.isSafeInteger(duration) || duration <= 0 ||
+        !Number.isSafeInteger(grant.startedAt) || grant.startedAt < 0 ||
+        !Number.isSafeInteger(grant.startedAt + duration)) {
+      throw new Error("Invalid ChatGPT plan access grant");
+    }
+    return {
+      idToken: fields.id_token,
+      access: Object.freeze({
+        accessToken,
+        expiresAtSeconds: grant.startedAt + duration,
+        scopes: Object.freeze(scopes),
+      }),
+    };
   } catch {
     // Do not surface response bodies, credentials, or remote errors.
     throw new Error("ChatGPT code exchange could not be verified");
@@ -104,12 +129,19 @@ export async function finishChatGptPlanIdentity(
     if (!isCurrent() || performance.now() >= cutoff) abort();
     checkActive(signal);
   };
+  let access: PlanAccess | undefined;
   try {
     await exchangeAndStoreChatGptIdentity(callback, {
       nowSeconds: deps.nowSeconds,
       async exchange(input) {
         active();
         const { url, init } = prepareChatGptCodeExchange(input, signal);
+        const grant = deps.capturePlanAccess === true
+          ? { expectedUrl: url, startedAt: Math.floor(deps.nowSeconds()) } : undefined;
+        if (grant) {
+          init.credentials = "omit";
+          init.cache = "no-store";
+        }
         let response: Response;
         try {
           response = await awaitAbortable(signal, () => deps.request(url, init),
@@ -118,16 +150,29 @@ export async function finishChatGptPlanIdentity(
           active();
           throw new Error("ChatGPT code exchange unavailable");
         }
-        return parseTokenResponse(response, signal);
+        const parsed = await parseTokenResponse(response, signal, grant);
+        access = parsed.access;
+        return { idToken: parsed.idToken };
       },
-      verifySignature: token => {
+      async verifySignature(token) {
         active();
-        return awaitAbortable(signal, () => deps.verifySignature(token));
+        try {
+          return await awaitAbortable(signal, () => deps.verifySignature(token));
+        } catch {
+          active();
+          throw new Error("ChatGPT identity signature could not be verified");
+        }
       },
       async saveIdentity(identity) {
+        if (access) {
+          const now = deps.nowSeconds();
+          if (!Number.isFinite(now) || now < 0 || access.expiresAtSeconds <= now) {
+            throw new Error("ChatGPT plan access grant expired");
+          }
+        }
         active();
         // No await between the abort check and synchronous publication.
-        deps.commitIdentity(identity);
+        deps.commitIdentity(identity, access);
       },
     }, savedSubject);
     return "verified";
