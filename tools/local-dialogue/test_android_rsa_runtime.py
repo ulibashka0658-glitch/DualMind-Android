@@ -1,6 +1,7 @@
 from contextlib import redirect_stdout
 import io
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -41,13 +42,53 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
         expected = ["entry", "mounted", "guarded", "verified"]
         foreign = log(43, ["failed"])
         with patch.object(smoke, "adb", side_effect=["Starting: Intent {}\n", "42\n",
-                                                     log(42, expected) + "\n" + foreign]) as command:
+                                                     log(42, expected) + "\n" + foreign, ""]) as command:
             with redirect_stdout(io.StringIO()) as output:
                 smoke.check_expo_rsa_runtime()
             self.assertIn("without network", output.getvalue())
-            self.assertEqual(command.call_args.args[:4], ("logcat", "-d", "--pid", "42"))
+            self.assertEqual(command.call_args_list[2].args[:4], ("logcat", "-d", "--pid", "42"))
+            self.assertEqual(command.call_args.args[:6], ("logcat", "-d", "-b", "events", "--pid", "42"))
         for phases in [["entry", "verified"], ["entry", "mounted", "refused"], expected + ["verified"]]:
             with self.subTest(phases=phases), patch.object(smoke, "adb",
                   side_effect=["Starting: Intent {}\n", "42\n", log(42, phases)]):
                 with self.assertRaisesRegex(RuntimeError, "Unexpected isolated Expo RSA phases"):
                     smoke.check_expo_rsa_runtime()
+
+    def test_activity_evidence_requires_the_exact_pid_and_component(self):
+        def event(tag, pid, activity):
+            return f"I/{tag:22}({pid:5}): [-123,{activity},performLifecycle,53]"
+
+        create = "wm_on_create_called"
+        resume = "wm_on_resume_called"
+        klass = smoke.QA + ".MainActivity"
+        unrelated = [
+            event(resume, 420, klass),
+            event(resume, 42, klass + "Proxy"),
+            event(resume, 42, "com.danemadsen.maid.MainActivity"),
+            event("other", 42, klass),
+        ]
+        for valid, expected in [
+            ([], "no-qa-activity-event"),
+            ([event(create, 42, klass)], "activity-created"),
+            ([event(resume, 42, klass)], "activity-resumed-without-create-event"),
+            ([event(create, 42, klass), event(resume, 42, smoke.QA + "/.MainActivity")],
+             "activity-created-and-resumed"),
+        ]:
+            with self.subTest(expected=expected), patch.object(
+                    smoke, "adb", return_value="\n".join(unrelated + valid)):
+                self.assertEqual(smoke.expo_rsa_activity_state("42"), expected)
+
+    def test_activity_diagnostic_handles_no_process_and_unavailable_buffer(self):
+        with patch.object(smoke, "adb") as command:
+            self.assertEqual(smoke.expo_rsa_activity_state(None), "no-qa-process")
+            command.assert_not_called()
+        with patch.object(smoke, "adb", side_effect=subprocess.TimeoutExpired("logcat", 5)):
+            self.assertEqual(smoke.expo_rsa_activity_state("42"), "activity-events-unavailable")
+
+    def test_expired_expo_launch_reports_native_activity_separately_from_js(self):
+        lifecycle = f"I/wm_on_create_called(  42): [19,{smoke.QA}.MainActivity,performCreate,53]"
+        with patch.object(smoke, "adb", side_effect=[
+                "Starting: Intent {}\n", "42", "", lifecycle, ""]), patch.object(
+                smoke.time, "monotonic", side_effect=[100, 101, 102, 186]), patch.object(smoke.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, r"phases=\[\], activity=activity-created, crash=no-qa-crash-marker"):
+                smoke.check_expo_rsa_runtime()

@@ -230,6 +230,27 @@ def expo_rsa_phases(log, pid):
     return re.findall(prefix + r"(entry|mounted|guarded|verified|refused|failed)[ \t]*$", log, re.M)
 
 
+def expo_rsa_activity_state(pid):
+    """Report only allowlisted lifecycle stages for the exact QA PID and Activity."""
+    if not pid:
+        return "no-qa-process"
+    # Android API 35 EventLogTags lists token, Activity class, reason and duration.
+    try:
+        log = adb("logcat", "-d", "-b", "events", "--pid", pid, "-v", "brief",
+                  "-s", "wm_on_create_called:I", "wm_on_resume_called:I", timeout=5)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return "activity-events-unavailable"
+    prefix = rf"^I/(wm_on_create_called|wm_on_resume_called)\s*\(\s*{re.escape(pid)}\s*\):[ \t]*"
+    component = rf"(?:{re.escape(QA)}\.MainActivity|{re.escape(QA)}/(?:{re.escape(QA)})?\.MainActivity)"
+    events = re.findall(prefix + rf"\[-?\d+,{component},[^\r\n\]]*\][ \t]*$", log, re.M)
+    return {
+        (False, False): "no-qa-activity-event",
+        (True, False): "activity-created",
+        (False, True): "activity-resumed-without-create-event",
+        (True, True): "activity-created-and-resumed",
+    }["wm_on_create_called" in events, "wm_on_resume_called" in events]
+
+
 def check_expo_rsa_runtime():
     """Collect ordered startup evidence and verify RSA without a network fixture."""
     start = adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
@@ -239,16 +260,19 @@ def check_expo_rsa_runtime():
     expected = ["entry", "mounted", "guarded", "verified"]
     deadline = time.monotonic() + 85
     phases = []
-    process_seen = False
+    last_pid = None
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             pid = adb("shell", "pidof", QA, timeout=min(remaining, 6)).strip()
             if re.fullmatch(r"[1-9][0-9]*", pid):
-                process_seen = True
+                if last_pid != pid:
+                    phases = []
+                    last_pid = pid
                 log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "ReactNativeJS:I",
                           timeout=min(6, max(0.1, deadline - time.monotonic())))
                 phases = expo_rsa_phases(log, pid)
                 if phases == expected:
+                    print(f"Expo RSA lifecycle: {expo_rsa_activity_state(pid)}", flush=True)
                     print("PASS: isolated Expo RSA verified the fixture and rejected changed data without network", flush=True)
                     return
                 if phases != expected[:len(phases)]:
@@ -256,8 +280,8 @@ def check_expo_rsa_runtime():
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             pass
         time.sleep(1)
-    raise RuntimeError(f"Isolated Expo RSA did not finish: phases={phases}, process_seen={process_seen}, "
-                       f"crash={transport_crash_state()}")
+    raise RuntimeError(f"Isolated Expo RSA did not finish: phases={phases}, "
+                       f"activity={expo_rsa_activity_state(last_pid)}, crash={transport_crash_state()}")
 
 
 def check_emulator(*, text_turn=False, text_transport=False):

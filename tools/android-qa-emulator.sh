@@ -128,11 +128,17 @@ if ! adb -s "$serial" install "$apk"; then
     | sort | uniq -c || true
   exit 1
 fi
-if [[ "$rsa_flag" == 1 || "$rsa_expo_flag" == 1 ]]; then
+if [[ "$rsa_flag" == 1 ]]; then
   python -B tools/android_qa_emulator_smoke.py "$mode"
   exit
 fi
+# Expo launches an Activity, unlike the ART-only test. Use the same
+# keyguard preparation as the other UI/Expo probes on this temporary AVD.
 adb -s "$serial" shell input keyevent 82
+if [[ "$rsa_expo_flag" == 1 ]]; then
+  python -B tools/android_qa_emulator_smoke.py "$mode"
+  exit
+fi
 adb -s "$serial" reverse tcp:18766 tcp:18766
 if [[ "$mode" == --text-transport ]]; then
   python -B tools/android_qa_emulator_smoke.py "$mode"
