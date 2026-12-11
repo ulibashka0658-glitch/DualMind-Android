@@ -172,7 +172,8 @@ export async function finishChatGptPlanIdentity(
         }
         active();
         // No await between the abort check and synchronous publication.
-        deps.commitIdentity(identity, access);
+        if (access) deps.commitIdentity(identity, access);
+        else deps.commitIdentity(identity);
       },
     }, savedSubject);
     return "verified";
