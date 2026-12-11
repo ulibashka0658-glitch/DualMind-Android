@@ -20,10 +20,11 @@ set -euo pipefail
     if ($4 == prefix "LoopbackCallbackRequest;" quote) parser++
     if ($4 == prefix "LoopbackCallbackLease;" quote) lease++
     if ($4 == prefix "LoopbackCallbackLease$Handle;" quote) handle++
+    if ($4 == prefix "ChatGptPlanRsaVerifier;" quote) rsa++
   }
   END {
-    if (!seen || (qa == 1 ? module != 1 || server != 1 || callback != 1 || listener != 1 || parser != 1 || lease != 1 || handle != 1 : count != 0)) {
-      printf "Loopback DEX mismatch: QA=%d, definitions=%d, QA classes=%d, module=%d, server=%d, callback=%d, listener=%d, parser=%d, lease=%d, handle=%d\n", qa, seen, count, module, server, callback, listener, parser, lease, handle > "/dev/stderr"
+    if (!seen || (qa == 1 ? module != 1 || server != 1 || callback != 1 || listener != 1 || parser != 1 || lease != 1 || handle != 1 || rsa != 1 : count != 0)) {
+      printf "Loopback DEX mismatch: QA=%d, definitions=%d, QA classes=%d, module=%d, server=%d, callback=%d, listener=%d, parser=%d, lease=%d, handle=%d, rsa=%d\n", qa, seen, count, module, server, callback, listener, parser, lease, handle, rsa > "/dev/stderr"
       exit 1
     }
     printf "Loopback DEX verified: QA=%d, QA classes=%d\n", qa, count

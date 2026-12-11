@@ -11,6 +11,14 @@ class ChatGptPlanRsaVerifierSmoke {
         return source[0] == 0 ? Arrays.copyOfRange(source, 1, source.length) : source;
     }
 
+    private static String hex(byte[] value) {
+        StringBuilder out = new StringBuilder(value.length * 2);
+        for (byte b : value) {
+            out.append(Character.forDigit((b & 0xff) >>> 4, 16)).append(Character.forDigit(b & 0xf, 16));
+        }
+        return out.toString();
+    }
+
     private static void check(boolean passed) {
         if (!passed) throw new AssertionError("RSA verifier fixture failed");
     }
@@ -28,6 +36,9 @@ class ChatGptPlanRsaVerifierSmoke {
         signer.update(data);
         byte[] signature = signer.sign();
         check(ChatGptPlanRsaVerifier.verify(n, e, data, signature));
+        check(ChatGptPlanRsaVerifier.verifyHex(hex(n), hex(e), hex(data), hex(signature)));
+        check(!ChatGptPlanRsaVerifier.verifyHex(hex(n), hex(e), "0g", hex(signature)));
+        check(!ChatGptPlanRsaVerifier.verifyHex(hex(n), hex(e), "00".repeat(16 * 1024 + 1), hex(signature)));
         check(!ChatGptPlanRsaVerifier.verify(n, e, new byte[16 * 1024 + 1], signature));
         check(!ChatGptPlanRsaVerifier.verify(new byte[128], e, data, new byte[128]));
         check(!ChatGptPlanRsaVerifier.verify(n, new byte[] {1}, data, signature));

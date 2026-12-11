@@ -9,7 +9,7 @@ target="$root/modules/dualmind-loopback-qa"
 [[ ! -e "$target" ]] || { echo "Refusing to overwrite an existing Expo module." >&2; exit 1; }
 mkdir -p "$root/modules"
 cp -R "$source/expo-module" "$target"
-for file in LoopbackBrowserQa.java LoopbackCallbackRequest.java LoopbackCallbackListener.java LoopbackCallbackQaCheck.java LoopbackCallbackLease.java; do
+for file in LoopbackBrowserQa.java LoopbackCallbackRequest.java LoopbackCallbackListener.java LoopbackCallbackQaCheck.java LoopbackCallbackLease.java ChatGptPlanRsaVerifier.java; do
   {
     printf 'package org.dualmind.loopbackqa;\n\n'
     cat "$source/$file"

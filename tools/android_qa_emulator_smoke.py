@@ -458,6 +458,11 @@ def check_text_transport(*, manual_button=False, continuity=False):
                                       log, re.M)
                     if len(mode) != 1:
                         raise RuntimeError("No matching isolated Expo continuity entry in the QA process")
+                    rsa = re.findall(r"^[ID]/ReactNativeJS\(\s*\d+\):\s*DUALMIND_CI_ANDROID_RSA_V1 verified\s*$",
+                                     log, re.M)
+                    if len(rsa) != 1:
+                        raise RuntimeError("No matching isolated Android RSA result in the QA process")
+                    print("PASS: Android native RSA bridge accepted the signed fixture and refused changed data", flush=True)
                     print("PASS: isolated Android Expo client carried the first synthetic reply into the second turn", flush=True)
                     return
                 if manual_button and button_markers(log) != ["mounted", "pressed"]:

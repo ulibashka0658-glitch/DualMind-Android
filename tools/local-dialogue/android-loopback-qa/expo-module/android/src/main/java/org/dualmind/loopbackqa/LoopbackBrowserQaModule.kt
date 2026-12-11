@@ -32,6 +32,11 @@ class LoopbackBrowserQaModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("DualMindLoopbackBrowserQA")
 
+    AsyncFunction("verifyRs256Fixture") { modulus: String, exponent: String, data: String, signature: String ->
+      requireQa()
+      ChatGptPlanRsaVerifier.verifyHex(modulus, exponent, data, signature)
+    }
+
     AsyncFunction("start") {
       requireQa()
       session.start(20_000).toString()

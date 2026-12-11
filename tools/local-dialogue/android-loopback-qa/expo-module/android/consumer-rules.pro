@@ -7,3 +7,4 @@
 -keep class org.dualmind.loopbackqa.LoopbackCallbackRequest { java.net.URI parse(byte[], int); }
 -keep class org.dualmind.loopbackqa.LoopbackCallbackLease { *; }
 -keep class org.dualmind.loopbackqa.LoopbackCallbackLease$Handle { *; }
+-keep class org.dualmind.loopbackqa.ChatGptPlanRsaVerifier { public static boolean verifyHex(java.lang.String, java.lang.String, java.lang.String, java.lang.String); }
