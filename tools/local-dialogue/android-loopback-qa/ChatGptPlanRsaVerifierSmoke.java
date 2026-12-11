@@ -5,7 +5,7 @@ import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Arrays;
 
-class ChatGptPlanRsaVerifierSmoke {
+public class ChatGptPlanRsaVerifierSmoke {
     private static byte[] unsigned(BigInteger integer) {
         byte[] source = integer.toByteArray();
         return source[0] == 0 ? Arrays.copyOfRange(source, 1, source.length) : source;
@@ -50,6 +50,6 @@ class ChatGptPlanRsaVerifierSmoke {
         data[0] ^= 1;
         signature[signature.length - 1] ^= 1;
         check(!ChatGptPlanRsaVerifier.verify(n, e, data, signature));
-        System.out.println("PASS: built-in JVM RS256 verification accepts only the matching signed fixture");
+        System.out.println("DUALMIND_CI_RSA_ART_V1 accepted-and-rejected");
     }
 }

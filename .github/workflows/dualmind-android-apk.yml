@@ -21,6 +21,7 @@ jobs:
       DUALMIND_CI_EXPO_TRANSPORT: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]')) && '1' || '0' }}
       DUALMIND_CI_EXPO_BUTTON: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]') && contains(github.event.head_commit.message, '[android-ci-expo-button]')) && '1' || '0' }}
       DUALMIND_CI_EXPO_CONTINUITY: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]') && contains(github.event.head_commit.message, '[android-ci-expo-continuity]')) && '1' || '0' }}
+      DUALMIND_CI_ANDROID_RSA: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]') && contains(github.event.head_commit.message, '[android-ci-expo-continuity]') && contains(github.event.head_commit.message, '[android-ci-rsa-native]')) && '1' || '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -116,7 +117,7 @@ jobs:
         timeout-minutes: 18
         run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk --text-turn
 
-      - name: Smoke-test isolated Expo transport on Android
+      - name: Smoke-test isolated Expo transport or native RSA on Android
         if: env.DUALMIND_CI_EXPO_TRANSPORT == '1'
         timeout-minutes: 18
         run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk --text-transport

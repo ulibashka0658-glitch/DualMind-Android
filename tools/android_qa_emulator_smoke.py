@@ -210,6 +210,21 @@ def closed_session(log):
     return matches[0][0]
 
 
+def check_android_rsa_runtime():
+    """Run the packaged Java fixture in ART, without launching the app or React."""
+    packages = adb("shell", "pm", "path", QA, timeout=15).strip().splitlines()
+    if len(packages) != 1 or not re.fullmatch(
+        r"package:/data/app/(?:~~[A-Za-z0-9_=-]+/)?com\.danemadsen\.maid\.qa-[A-Za-z0-9_=-]+/base\.apk", packages[0]
+    ):
+        raise RuntimeError("Expected one known QA base APK path for the native RSA test")
+    apk_path = packages[0].removeprefix("package:")
+    stdout = adb("shell", "CLASSPATH=" + apk_path, "/system/bin/app_process", "/system/bin",
+                 "org.dualmind.loopbackqa.ChatGptPlanRsaVerifierSmoke", timeout=60)
+    if stdout.strip() != "DUALMIND_CI_RSA_ART_V1 accepted-and-rejected":
+        raise RuntimeError("Android runtime did not confirm both native RSA fixture outcomes")
+    print("PASS: Android ART verified the signed RSA fixture and rejected changed data without Expo", flush=True)
+
+
 def check_emulator(*, text_turn=False, text_transport=False):
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.getenv("DUALMIND_ANDROID_QA") != "1" or os.getenv("GITHUB_REF") != "refs/heads/maid-base"
@@ -225,10 +240,15 @@ def check_emulator(*, text_turn=False, text_transport=False):
     continuity = os.getenv("DUALMIND_CI_EXPO_CONTINUITY", "0")
     if continuity not in {"0", "1"} or (continuity == "1" and (not text_transport or manual_button == "1")):
         raise RuntimeError("Expo continuity mode requires the isolated automatic transport build")
+    rsa_native = os.getenv("DUALMIND_CI_ANDROID_RSA", "0")
+    if rsa_native not in {"0", "1"} or (rsa_native == "1" and (not text_transport or continuity != "1")):
+        raise RuntimeError("Android RSA mode requires the isolated automatic transport build")
     if text_transport:
         if os.getenv("GITHUB_EVENT_NAME") != "push":
             raise RuntimeError("Isolated Expo transport requires a push build")
-        if continuity == "1":
+        if rsa_native == "1":
+            check_android_rsa_runtime()
+        elif continuity == "1":
             check_text_transport(continuity=True)
         elif manual_button == "1":
             check_text_transport(manual_button=True)
