@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -7,15 +9,27 @@ import { test } from "node:test";
 
 // Load the same extensionless TypeScript imports used by Metro, only for this fixture.
 const root = new URL("../../context/language-model/", import.meta.url).href;
+const qaRoot = new URL(".", import.meta.url).href;
+const expoFixtureFetch = Symbol.for("dualmind.ci.expo.fixture.fetch");
+const mockExpoFetch = "data:text/javascript," + encodeURIComponent(
+  'export function fetch(...args) {return globalThis[Symbol.for("dualmind.ci.expo.fixture.fetch")](...args);}',
+);
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL?.startsWith(root) && /^\.\/[a-z-]+$/.test(specifier)) {
       return next(specifier + ".ts", context);
     }
+    if (context.parentURL?.startsWith(qaRoot)) {
+      if (specifier === "expo/fetch") return next(mockExpoFetch, context);
+      if (/^(?:\.\/expo-chatgpt-plan-text-qa|\.\.\/\.\.\/context\/language-model\/chatgpt-plan-text-turn)$/.test(specifier)) {
+        return next(specifier + ".ts", context);
+      }
+    }
     return next(specifier, context);
   },
 });
 const { exchangeChatGptPlanTextTurn } = await import("../../context/language-model/chatgpt-plan-text-turn.ts");
+const { checkExpoLocalTextContinuity } = await import("./expo-chatgpt-plan-continuity-qa.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -271,4 +285,107 @@ test("text runtime rejects permissive or missing UTF-8 codecs before send", asyn
   }
   assert.equal(await exchangeChatGptPlanTextTurn(request, send, signal), "Я🌿");
   assert.equal(opens, 1);
+});
+
+test("Expo continuity client carries the live Python fixture's first response", { timeout: 8000 }, async () => {
+  const script = [
+    "from chatgpt_plan_expo_probe import ContinuityProbeServer, CiContinuityTextProbeHandler",
+    "with ContinuityProbeServer(('127.0.0.1', 0), lifetime=5, handler=CiContinuityTextProbeHandler) as server:",
+    "    print(server.server_address[1], flush=True)",
+    "    server.run()",
+  ].join("\n");
+  const child = spawn("python3", ["-B", "-c", script], {
+    cwd: new URL(".", import.meta.url), stdio: ["ignore", "pipe", "ignore"],
+  });
+  const done = once(child, "close");
+  void done.catch(() => undefined);
+  const lines = createInterface({ input: child.stdout });
+  const observed = [];
+  lines.on("line", line => observed.push(line));
+  const requests = [];
+  try {
+    const port = await Promise.race([
+      once(lines, "line").then(([line]) => line),
+      done.then(() => { throw new Error("Python continuity fixture exited before binding"); }),
+    ]);
+    assert.match(port, /^[1-9][0-9]{0,4}$/);
+    const origin = "http://127.0.0.1:" + port;
+    const ready = await fetch(origin + "/ci-ready", { redirect: "error", credentials: "omit" });
+    assert.equal(ready.status, 204);
+    globalThis[expoFixtureFetch] = (url, init) => {
+      assert.equal(url, "http://127.0.0.1:18766/completed");
+      assert.equal(init.method, "POST");
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.redirect, "error");
+      assert.deepEqual(init.headers, { "content-type": "application/json" });
+      requests.push(JSON.parse(init.body));
+      return fetch(origin + "/completed", init);
+    };
+    await checkExpoLocalTextContinuity(new AbortController().signal);
+    assert.deepEqual(await done, [0, null]);
+    assert.deepEqual(requests.map(request => request.input.map(message => message.role)), [
+      ["user"], ["user", "assistant", "user"],
+    ]);
+    assert.deepEqual(observed.slice(1), [
+      "local-text: ci-ready", "local-text: request-seen", "local-text: turn-1-accepted",
+      "local-text: completed-frame-sent", "local-text: request-seen", "local-text: turn-2-accepted",
+      "local-text: completed-frame-sent",
+    ]);
+  } finally {
+    delete globalThis[expoFixtureFetch];
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await done.catch(() => undefined);
+    lines.close();
+  }
+});
+
+test("Expo continuity refuses bad first reply or prior abort without a follow-up", async () => {
+  let opened = 0;
+  let frames;
+  globalThis[expoFixtureFetch] = async () => {
+    opened++;
+    return new Response(frames.delta + frames.completed, { headers: { "content-type": "text/event-stream" } });
+  };
+  try {
+    const abort = new AbortController();
+    abort.abort();
+    await assert.rejects(checkExpoLocalTextContinuity(abort.signal), { message: "ChatGPT text request cancelled" });
+    assert.equal(opened, 0);
+    for (const first of ["Локальный ответ 🌿 fixed", "Локальный ответ 🌿 " + "a".repeat(24) + "\n"]) {
+      frames = turnFrames(first, "msg_bad_nonce");
+      await assert.rejects(checkExpoLocalTextContinuity(new AbortController().signal),
+        { message: "Unexpected local continuity response" });
+    }
+    assert.equal(opened, 2, "one request for each malformed first answer, no follow-up");
+  } finally {
+    delete globalThis[expoFixtureFetch];
+  }
+});
+
+test("Expo continuity does not start the second request when cancellation arrives with the first reply", { timeout: 2000 }, async () => {
+  const operation = new AbortController();
+  const frames = turnFrames("Локальный ответ 🌿 " + "9".repeat(24), "msg_early_cancel");
+  let opened = 0;
+  globalThis[expoFixtureFetch] = async () => {
+    opened++;
+    let read = 0;
+    return {
+      ok: true, status: 200, headers: new Headers({ "content-type": "text/event-stream" }),
+      body: { getReader: () => ({
+        async read() {
+          if (read++ === 0) return { done: false, value: new TextEncoder().encode(frames.delta + frames.completed) };
+          operation.abort();
+          return { done: true };
+        },
+        async cancel() {},
+        releaseLock() {},
+      }) },
+    };
+  };
+  try {
+    await assert.rejects(checkExpoLocalTextContinuity(operation.signal), { message: "ChatGPT text request cancelled" });
+    assert.equal(opened, 1);
+  } finally {
+    delete globalThis[expoFixtureFetch];
+  }
 });
