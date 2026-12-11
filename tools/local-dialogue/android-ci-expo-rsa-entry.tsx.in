@@ -29,8 +29,10 @@ async function verifyFixture(signal: AbortSignal) {
   if (signal.aborted) return;
   mark("verified");
   const { checkLocalRsaCatalogFlow } = await import("./tools/local-dialogue/expo-rsa-catalog-flow-qa");
-  await checkLocalRsaCatalogFlow(verifyExpoLocalRs256, signal);
-  if (!signal.aborted) mark("catalog-text-verified");
+  const { randomUUID } = await import("expo-crypto");
+  if (signal.aborted) return;
+  await checkLocalRsaCatalogFlow(verifyExpoLocalRs256, signal, randomUUID().replace(/-/g, "").toLowerCase());
+  if (!signal.aborted) mark("catalog-continuity-verified");
 }
 
 const startFixture = createLocalRsaDispatch(verifyFixture, mark);

@@ -1046,7 +1046,8 @@ test("SIWC passes only selected RSA public bytes and the signed input to the nat
   assert.equal(used, 1);
 });
 
-test("the Android QA fixture gates catalog with signed claims, rejects tampering and revokes consent", async () => {
+test("the Android QA fixture verifies signed claims and links two offline turns before revocation", async () => {
+  const marker = randomUUID().replace(/-/g, "");
   let checks = 0;
   let outputs = [];
   await checkLocalRsaCatalogFlow(async ({ modulus, exponent, data, signature }) => {
@@ -1057,15 +1058,17 @@ test("the Android QA fixture gates catalog with signed claims, rejects tampering
     const matches = await webcrypto.subtle.verify(signingAlgorithm.name, key, signature, data);
     outputs.push(matches);
     return matches;
-  }, new AbortController().signal);
+  }, new AbortController().signal, marker);
   assert.equal(checks, 3);
   assert.deepEqual(outputs, [true, false, true]);
-  await assert.rejects(checkLocalRsaCatalogFlow(async () => true, new AbortController().signal),
+  await assert.rejects(checkLocalRsaCatalogFlow(async () => true, new AbortController().signal, marker),
     /fixture mismatch|unexpectedly authorized/);
   const canceled = new AbortController();
   canceled.abort();
   await assert.rejects(checkLocalRsaCatalogFlow(async () => { assert.fail("verification after abort"); },
-    canceled.signal), /fixture mismatch/);
+    canceled.signal, marker), /fixture mismatch/);
+  await assert.rejects(checkLocalRsaCatalogFlow(async () => { assert.fail("verification without a marker"); },
+    new AbortController().signal, "invalid"), /fixture mismatch/);
 });
 
 const responsesEndpoint = "https://api.openai.com/v1/responses";

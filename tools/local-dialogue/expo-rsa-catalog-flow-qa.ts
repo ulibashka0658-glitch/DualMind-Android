@@ -20,7 +20,7 @@ const textInput = {
   messages: [{ role: "user", content: "Локальная проверка обмена" }],
   requireServerOutputCap: false,
 } as const;
-const replyText = "Локальный ответ подтверждён 🌿";
+const followup = { role: "user", content: "Повтори маркер первой реплики" } as const;
 function frame(value: unknown) {
   return "data: " + JSON.stringify(value) + "\n\n";
 }
@@ -66,9 +66,11 @@ async function mustReject(operation: Promise<unknown>) {
   throw new Error("Offline RSA catalog unexpectedly authorized");
 }
 
-/** Runs the actual sign-in and catalog gate with local bytes and an injected RSA provider. */
-export async function checkLocalRsaCatalogFlow(verifyRs256: FixtureVerifyRs256, outer: AbortSignal) {
-  requireFixture(!outer.aborted);
+/** Runs sign-in, catalog and two text turns using only fixture bytes and injected RSA. */
+export async function checkLocalRsaCatalogFlow(verifyRs256: FixtureVerifyRs256, outer: AbortSignal, marker: string) {
+  requireFixture(!outer.aborted && /^[a-f0-9]{32}$/.test(marker));
+  const firstFixtureReply = "Локальная первая реплика 🌿 " + marker;
+  const secondFixtureReply = "Маркер из контекста: " + marker;
   for (const [token, expectedRsa, expectedCatalog] of [
     [catalogRsaFixture.token, true, true],
     [catalogRsaFixture.tamperedToken, false, false],
@@ -81,6 +83,7 @@ export async function checkLocalRsaCatalogFlow(verifyRs256: FixtureVerifyRs256, 
     const session = createChatGptPlanCatalogSession();
     const ledger: string[] = [];
     let randomCall = 0;
+    let textRequests = 0;
     let rsa: boolean | undefined;
     try {
       const attempt = createChatGptOAuthAttempt({
@@ -126,14 +129,20 @@ export async function checkLocalRsaCatalogFlow(verifyRs256: FixtureVerifyRs256, 
         return syntheticJson(url, { models: [model] });
       };
       const requestText = async (url: string, init: RequestInit) => {
-        ledger.push("text");
+        const counter = ++textRequests;
+        ledger.push("text-" + counter);
         requireFixture(url === textUrl && init.method === "POST" && init.credentials === "omit" &&
           init.redirect === "error" && init.cache === "no-store" && !init.signal?.aborted && typeof init.body === "string" &&
           (init.headers as Record<string, string>)?.Authorization === "Bearer " + grant);
         const body = JSON.parse(init.body);
-        requireFixture(body.model === model.slug && body.store === false && body.stream === true &&
-          JSON.stringify(body.input) === JSON.stringify(textInput.messages));
-        const id = "qa_local_msg";
+        const requiredHistory = counter === 1 ? textInput.messages : [
+          ...textInput.messages, { role: "assistant", content: firstFixtureReply }, followup,
+        ];
+        requireFixture((counter === 1 || counter === 2) && body.model === model.slug &&
+          body.store === false && body.stream === true && !Object.hasOwn(body, "previous_response_id") &&
+          JSON.stringify(body.input) === JSON.stringify(requiredHistory));
+        const id = "qa_local_msg_" + counter;
+        const replyText = counter === 1 ? firstFixtureReply : secondFixtureReply;
         return syntheticBody(url, "text/event-stream",
           frame({ type: "response.output_text.delta", sequence_number: 1, item_id: id,
             output_index: 0, content_index: 0, delta: replyText }) +
@@ -148,8 +157,15 @@ export async function checkLocalRsaCatalogFlow(verifyRs256: FixtureVerifyRs256, 
         const catalog = await session.loadAuthorizedCatalog(requestCatalog);
         requireFixture(catalog.length === 1 && catalog[0].slug === model.slug &&
           catalog[0].displayName === model.display_name);
-        requireFixture(await session.exchangeAuthorizedText(textInput, requestText, outer) === replyText);
+        const firstReply = await session.exchangeAuthorizedText(textInput, requestText, outer);
+        requireFixture(firstReply === firstFixtureReply);
+        const secondInput = { ...textInput, messages: [
+          ...textInput.messages, { role: "assistant", content: firstReply }, followup,
+        ] } as const;
+        const secondReply = await session.exchangeAuthorizedText(secondInput, requestText, outer);
+        requireFixture(secondReply === secondFixtureReply);
         consent.abort();
+        await mustReject(session.exchangeAuthorizedText(secondInput, requestText, outer));
         await mustReject(session.loadAuthorizedCatalog(requestCatalog));
         await mustReject(session.exchangeAuthorizedText(textInput, requestText, outer));
       } else {
@@ -158,7 +174,7 @@ export async function checkLocalRsaCatalogFlow(verifyRs256: FixtureVerifyRs256, 
         await mustReject(session.exchangeAuthorizedText(textInput, requestText, outer));
       }
       requireFixture(!outer.aborted && rsa === expectedRsa &&
-        ledger.join(",") === (expectedCatalog ? "token,keys,rsa,catalog,text" : "token,keys,rsa"));
+        ledger.join(",") === (expectedCatalog ? "token,keys,rsa,catalog,text-1,text-2" : "token,keys,rsa"));
     } finally {
       outer.removeEventListener("abort", abort);
       session.revoke();
