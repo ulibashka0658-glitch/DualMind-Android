@@ -73,3 +73,15 @@ class VerifyApkTextQaTest(unittest.TestCase):
                     apk = self.make_apk(Path(work), [(BUNDLE, ENDPOINT + transport + marker + button)])
                     with self.assertRaisesRegex(ValueError, "continuity entry mismatch"):
                         verify(apk, True, True, True, True)
+
+    def test_rsa_bundle_has_only_the_network_free_entry(self):
+        marker = b"DUALMIND_CI_ANDROID_RSA_EXPO_V1"
+        with tempfile.TemporaryDirectory() as work:
+            apk = self.make_apk(Path(work), [(BUNDLE, marker)])
+            verify(apk, True, True, False, True, True)
+            with self.assertRaisesRegex(ValueError, "RSA entry mismatch"):
+                verify(apk, False)
+            for forbidden in (ENDPOINT, b"DUALMIND_CI_EXPO_TRANSPORT_V1"):
+                apk = self.make_apk(Path(work), [(BUNDLE, marker + forbidden)])
+                with self.assertRaisesRegex(ValueError, "mismatch"):
+                    verify(apk, True, True, False, True, True)

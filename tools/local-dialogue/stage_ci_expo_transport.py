@@ -10,6 +10,8 @@ BUTTON_SOURCE = Path("tools/local-dialogue/android-ci-expo-button-entry.tsx.in")
 BUTTON_FLAG = "DUALMIND_CI_EXPO_BUTTON"
 CONTINUITY_FLAG = "DUALMIND_CI_EXPO_CONTINUITY"
 CONTINUITY_SOURCE = Path("tools/local-dialogue/android-ci-expo-continuity-entry.tsx.in")
+RSA_EXPO_FLAG = "DUALMIND_CI_ANDROID_RSA_EXPO"
+RSA_EXPO_SOURCE = Path("tools/local-dialogue/android-ci-expo-rsa-entry.tsx.in")
 ENTRY = Path("dualmind-ci-expo-entry.tsx")
 EXPECTED = {
     "GITHUB_ACTIONS": "true",
@@ -32,7 +34,11 @@ def stage(root, environment):
     continuity = environment.get(CONTINUITY_FLAG, "0")
     if continuity not in {"0", "1"} or button == continuity == "1":
         raise ValueError("Invalid isolated Expo continuity mode")
-    source_path = CONTINUITY_SOURCE if continuity == "1" else BUTTON_SOURCE if button == "1" else SOURCE
+    rsa_expo = environment.get(RSA_EXPO_FLAG, "0")
+    if rsa_expo not in {"0", "1"} or (rsa_expo == "1" and (continuity != "1" or environment.get("DUALMIND_CI_ANDROID_RSA") == "1")):
+        raise ValueError("Invalid isolated Expo RSA mode")
+    source_path = (RSA_EXPO_SOURCE if rsa_expo == "1" else CONTINUITY_SOURCE if continuity == "1"
+                   else BUTTON_SOURCE if button == "1" else SOURCE)
     package = root / "package.json"
     manifest = json.loads(package.read_text(encoding="utf-8"))
     if manifest.get("main") != "expo-router/entry" or (root / ENTRY).exists():

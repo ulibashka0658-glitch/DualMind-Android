@@ -22,6 +22,7 @@ jobs:
       DUALMIND_CI_EXPO_BUTTON: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]') && contains(github.event.head_commit.message, '[android-ci-expo-button]')) && '1' || '0' }}
       DUALMIND_CI_EXPO_CONTINUITY: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]') && contains(github.event.head_commit.message, '[android-ci-expo-continuity]')) && '1' || '0' }}
       DUALMIND_CI_ANDROID_RSA: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]') && contains(github.event.head_commit.message, '[android-ci-expo-continuity]') && contains(github.event.head_commit.message, '[android-ci-rsa-native]')) && '1' || '0' }}
+      DUALMIND_CI_ANDROID_RSA_EXPO: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]') && contains(github.event.head_commit.message, '[android-ci-expo-continuity]') && contains(github.event.head_commit.message, '[android-ci-rsa-expo]')) && '1' || '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -98,7 +99,7 @@ jobs:
             badging="$("$aapt" dump badging "$apk")"
             grep -Fq "package: name='$expected' " <<< "$badging"
             bash tools/verify-android-loopback-apk.sh "$dexdump" "$apk" "$DUALMIND_ANDROID_QA"
-            python3 -B tools/verify-apk-text-qa.py "$apk" "$DUALMIND_ANDROID_QA" "$DUALMIND_CI_EXPO_TRANSPORT" "$DUALMIND_CI_EXPO_BUTTON" "$DUALMIND_CI_EXPO_CONTINUITY"
+            python3 -B tools/verify-apk-text-qa.py "$apk" "$DUALMIND_ANDROID_QA" "$DUALMIND_CI_EXPO_TRANSPORT" "$DUALMIND_CI_EXPO_BUTTON" "$DUALMIND_CI_EXPO_CONTINUITY" "$DUALMIND_CI_ANDROID_RSA_EXPO"
           done
       - uses: actions/upload-artifact@v4
         if: env.DUALMIND_CI_EXPO_TRANSPORT != '1'

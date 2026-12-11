@@ -20,6 +20,8 @@ continuity_flag="${DUALMIND_CI_EXPO_CONTINUITY:-0}"
 [[ "$continuity_flag" == 0 || ( "$continuity_flag" == 1 && "$mode" == --text-transport && "$button_flag" == 0 ) ]] || exit 2
 rsa_flag="${DUALMIND_CI_ANDROID_RSA:-0}"
 [[ "$rsa_flag" == 0 || ( "$rsa_flag" == 1 && "$mode" == --text-transport && "$continuity_flag" == 1 && "$button_flag" == 0 ) ]] || exit 2
+rsa_expo_flag="${DUALMIND_CI_ANDROID_RSA_EXPO:-0}"
+[[ "$rsa_expo_flag" == 0 || ( "$rsa_expo_flag" == 1 && "$mode" == --text-transport && "$continuity_flag" == 1 && "$button_flag" == 0 && "$rsa_flag" == 0 ) ]] || exit 2
 emulator_env=(env)
 emulator_args=()
 if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then
@@ -126,7 +128,7 @@ if ! adb -s "$serial" install "$apk"; then
     | sort | uniq -c || true
   exit 1
 fi
-if [[ "$rsa_flag" == 1 ]]; then
+if [[ "$rsa_flag" == 1 || "$rsa_expo_flag" == 1 ]]; then
   python -B tools/android_qa_emulator_smoke.py "$mode"
   exit
 fi

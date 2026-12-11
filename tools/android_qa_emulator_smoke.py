@@ -225,6 +225,41 @@ def check_android_rsa_runtime():
     print("PASS: Android ART verified the signed RSA fixture and rejected changed data without Expo", flush=True)
 
 
+def expo_rsa_phases(log, pid):
+    prefix = rf"^[ID]/ReactNativeJS\(\s*{re.escape(pid)}\):[ \t]*DUALMIND_CI_ANDROID_RSA_EXPO_V1 "
+    return re.findall(prefix + r"(entry|mounted|guarded|verified|refused|failed)[ \t]*$", log, re.M)
+
+
+def check_expo_rsa_runtime():
+    """Collect ordered startup evidence and verify RSA without a network fixture."""
+    start = adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
+    state = transport_start_state(start)
+    if state != "intent-issued":
+        raise RuntimeError(f"Isolated Expo RSA launch not confirmed: {state}")
+    expected = ["entry", "mounted", "guarded", "verified"]
+    deadline = time.monotonic() + 85
+    phases = []
+    process_seen = False
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            pid = adb("shell", "pidof", QA, timeout=min(remaining, 6)).strip()
+            if re.fullmatch(r"[1-9][0-9]*", pid):
+                process_seen = True
+                log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "ReactNativeJS:I",
+                          timeout=min(6, max(0.1, deadline - time.monotonic())))
+                phases = expo_rsa_phases(log, pid)
+                if phases == expected:
+                    print("PASS: isolated Expo RSA verified the fixture and rejected changed data without network", flush=True)
+                    return
+                if phases != expected[:len(phases)]:
+                    raise RuntimeError(f"Unexpected isolated Expo RSA phases: {phases}")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            pass
+        time.sleep(1)
+    raise RuntimeError(f"Isolated Expo RSA did not finish: phases={phases}, process_seen={process_seen}, "
+                       f"crash={transport_crash_state()}")
+
+
 def check_emulator(*, text_turn=False, text_transport=False):
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.getenv("DUALMIND_ANDROID_QA") != "1" or os.getenv("GITHUB_REF") != "refs/heads/maid-base"
@@ -243,11 +278,16 @@ def check_emulator(*, text_turn=False, text_transport=False):
     rsa_native = os.getenv("DUALMIND_CI_ANDROID_RSA", "0")
     if rsa_native not in {"0", "1"} or (rsa_native == "1" and (not text_transport or continuity != "1")):
         raise RuntimeError("Android RSA mode requires the isolated automatic transport build")
+    rsa_expo = os.getenv("DUALMIND_CI_ANDROID_RSA_EXPO", "0")
+    if rsa_expo not in {"0", "1"} or (rsa_expo == "1" and (not text_transport or continuity != "1" or rsa_native == "1")):
+        raise RuntimeError("Expo RSA mode requires the isolated automatic Expo build")
     if text_transport:
         if os.getenv("GITHUB_EVENT_NAME") != "push":
             raise RuntimeError("Isolated Expo transport requires a push build")
         if rsa_native == "1":
             check_android_rsa_runtime()
+        elif rsa_expo == "1":
+            check_expo_rsa_runtime()
         elif continuity == "1":
             check_text_transport(continuity=True)
         elif manual_button == "1":

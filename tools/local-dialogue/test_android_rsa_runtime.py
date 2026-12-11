@@ -32,3 +32,22 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "one known QA base APK"):
                     smoke.check_android_rsa_runtime()
                 self.assertEqual(command.call_count, 1)
+
+    def test_expo_rsa_requires_ordered_markers_from_the_qa_process(self):
+        def log(pid, phases):
+            return "\n".join(f"I/ReactNativeJS( {pid}): DUALMIND_CI_ANDROID_RSA_EXPO_V1 {phase}"
+                             for phase in phases)
+
+        expected = ["entry", "mounted", "guarded", "verified"]
+        foreign = log(43, ["failed"])
+        with patch.object(smoke, "adb", side_effect=["Starting: Intent {}\n", "42\n",
+                                                     log(42, expected) + "\n" + foreign]) as command:
+            with redirect_stdout(io.StringIO()) as output:
+                smoke.check_expo_rsa_runtime()
+            self.assertIn("without network", output.getvalue())
+            self.assertEqual(command.call_args.args[:4], ("logcat", "-d", "--pid", "42"))
+        for phases in [["entry", "verified"], ["entry", "mounted", "refused"], expected + ["verified"]]:
+            with self.subTest(phases=phases), patch.object(smoke, "adb",
+                  side_effect=["Starting: Intent {}\n", "42\n", log(42, phases)]):
+                with self.assertRaisesRegex(RuntimeError, "Unexpected isolated Expo RSA phases"):
+                    smoke.check_expo_rsa_runtime()

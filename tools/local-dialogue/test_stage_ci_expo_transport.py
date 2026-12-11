@@ -4,7 +4,8 @@ import tempfile
 import unittest
 
 from stage_ci_expo_transport import (
-    BUTTON_FLAG, BUTTON_SOURCE, CONTINUITY_FLAG, CONTINUITY_SOURCE, ENTRY, EXPECTED, SOURCE, stage,
+    BUTTON_FLAG, BUTTON_SOURCE, CONTINUITY_FLAG, CONTINUITY_SOURCE, ENTRY, EXPECTED, SOURCE,
+    RSA_EXPO_FLAG, RSA_EXPO_SOURCE, stage,
 )
 
 
@@ -66,3 +67,15 @@ class StageCiExpoTransportTest(unittest.TestCase):
         self.assertFalse((self.root / ENTRY).exists())
         stage(self.root, {**EXPECTED, CONTINUITY_FLAG: "1"})
         self.assertEqual((self.root / ENTRY).read_bytes(), continuity.read_bytes())
+
+    def test_isolated_rsa_entry_requires_automatic_mode_and_no_art_mode(self):
+        rsa = self.root / RSA_EXPO_SOURCE
+        rsa.write_bytes(b"synthetic CI-only Expo RSA entry bytes\n")
+        for extra in ({RSA_EXPO_FLAG: "1"}, {
+            RSA_EXPO_FLAG: "1", CONTINUITY_FLAG: "1", "DUALMIND_CI_ANDROID_RSA": "1",
+        }):
+            with self.assertRaisesRegex(ValueError, "Invalid isolated Expo RSA mode"):
+                stage(self.root, {**EXPECTED, **extra})
+        self.assertFalse((self.root / ENTRY).exists())
+        stage(self.root, {**EXPECTED, RSA_EXPO_FLAG: "1", CONTINUITY_FLAG: "1"})
+        self.assertEqual((self.root / ENTRY).read_bytes(), rsa.read_bytes())
