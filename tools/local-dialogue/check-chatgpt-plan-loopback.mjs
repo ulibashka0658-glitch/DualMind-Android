@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { randomUUID } from "node:crypto";
+import { randomUUID, webcrypto } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
@@ -37,6 +37,7 @@ const { createChatGptPlanModelCatalogLoader } =
 const { createChatGptPlanCatalogSession } = await import("../../context/language-model/chatgpt-plan-catalog-session.ts");
 const { createChatGptOAuthAttempt } = await import("../../context/language-model/chatgpt-oauth-attempt.ts");
 const { createChatGptPlanModelTransport } = await import("../../context/language-model/chatgpt-plan-model-transport.ts");
+const { createChatGptIdSignatureVerifier } = await import("../../context/language-model/chatgpt-id-signature.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -844,4 +845,119 @@ test("SIWC discards an expired grant during verification and never captures on i
   const old = await makePlanSessionFixture({ tokenUrl: tokenEndpoint, tokenFields: grantFields });
   await session.finishSignIn(old.attempt, old.callback, { approved: true, signal: new AbortController().signal }, old.adapters);
   await assert.rejects(session.loadAuthorizedCatalog(neverSend), /plan access unavailable/);
+});
+
+const jwksEndpoint = "https://auth.openai.com/.well-known/jwks.json";
+const signingAlgorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
+const fixtureHeader = { alg: "RS256", typ: "JWT", kid: "local-key" };
+const claimsFixture = { iss: "https://auth.openai.com", aud: "fixture-client", sub: "local-subject" };
+const b64Json = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+let rsaFixture;
+function signingFixture() {
+  rsaFixture ??= (async () => {
+    const pair = await webcrypto.subtle.generateKey({
+      ...signingAlgorithm, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]),
+    }, true, ["sign", "verify"]);
+    const real = await webcrypto.subtle.exportKey("jwk", pair.publicKey);
+    const jwk = { ...real, kid: fixtureHeader.kid, alg: "RS256", use: "sig" };
+    const prefix = b64Json(fixtureHeader) + "." + b64Json(claimsFixture);
+    const signature = await webcrypto.subtle.sign(signingAlgorithm.name, pair.privateKey, Buffer.from(prefix));
+    return { jwk, token: prefix + "." + Buffer.from(signature).toString("base64url") };
+  })();
+  return rsaFixture;
+}
+function jwksResponse(keys, { url = jwksEndpoint, redirected = false } = {}) {
+  const local = new Response(JSON.stringify({ keys }), { headers: { "content-type": "application/json" } });
+  return { ok: local.ok, status: local.status, headers: local.headers, body: local.body, url, redirected };
+}
+
+test("SIWC ID token verifier uses WebCrypto and a fixed, credential-free JWKS request", async () => {
+  const { jwk, token } = await signingFixture();
+  let requests = 0;
+  const verify = createChatGptIdSignatureVerifier({ subtle: webcrypto.subtle, async request(url, init) {
+    requests++;
+    assert.equal(url, jwksEndpoint);
+    assert.equal(init.method, "GET");
+    assert.deepEqual(init.headers, { Accept: "application/json" });
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    return jwksResponse([{ ...jwk, kid: "prior-key" }, jwk]);
+  } });
+  assert.deepEqual(await verify(token), claimsFixture);
+  const [header, , signature] = token.split(".");
+  await assert.rejects(verify(header + "." + b64Json({ ...claimsFixture, sub: "other" }) + "." + signature),
+    /signature could not be verified/);
+  assert.equal(requests, 2);
+});
+
+test("SIWC ID token verifier rejects header-provided key sources and algorithm changes before I/O", async () => {
+  const { token } = await signingFixture();
+  const [, payload, signature] = token.split(".");
+  let requests = 0;
+  const verify = createChatGptIdSignatureVerifier({ subtle: webcrypto.subtle, async request() { requests++; } });
+  for (const header of [
+    { ...fixtureHeader, jku: "https://fixture.invalid/jwks" },
+    { ...fixtureHeader, jwk: {} },
+    { ...fixtureHeader, crit: ["example"] },
+    { ...fixtureHeader, alg: "HS256" },
+    { ...fixtureHeader, kid: "" },
+  ]) await assert.rejects(verify([b64Json(header), payload, signature].join(".")), /signature could not be verified/);
+  assert.equal(requests, 0);
+});
+
+test("SIWC ID token verifier rejects foreign keys transport, ambiguous keys, and missing or weak RSA keys", async () => {
+  const { jwk, token } = await signingFixture();
+  for (const [keys, options] of [
+    [[jwk], { url: "https://fixture.invalid/keys" }],
+    [[jwk], { redirected: true }],
+    [[jwk, jwk], {}],
+    [[{ ...jwk, kid: "unknown" }], {}],
+    [[{ ...jwk, n: Buffer.alloc(128, 0xff).toString("base64url") }], {}],
+    [[{ ...jwk, key_ops: ["sign"] }], {}],
+    [[{ ...jwk, use: "enc" }], {}],
+    [[{ ...jwk, alg: "RS384" }], {}],
+  ]) {
+    const verify = createChatGptIdSignatureVerifier({ subtle: webcrypto.subtle,
+      request: async () => jwksResponse(keys, options) });
+    await assert.rejects(verify(token), /signature could not be verified/);
+  }
+});
+
+test("SIWC ID token verifier never returns claims after JWKS cancellation or during delayed verification", async () => {
+  const { jwk, token } = await signingFixture();
+  const controller = new AbortController();
+  let start, release;
+  const started = new Promise(resolve => { start = resolve; });
+  let cancelledBody = 0;
+  const verify = createChatGptIdSignatureVerifier({ subtle: webcrypto.subtle,
+    request: (_url, init) => new Promise(resolve => {
+      start(init.signal);
+      release = () => resolve({ ok: true, status: 200, url: jwksEndpoint, redirected: false,
+        headers: new Headers({ "content-type": "application/json" }),
+        body: new ReadableStream({ cancel() { cancelledBody++; } }),
+      });
+    }),
+  });
+  const result = assert.rejects(verify(token, controller.signal), /identity check cancelled/);
+  const transportSignal = await started;
+  controller.abort();
+  await result;
+  assert.equal(transportSignal.aborted, true);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cancelledBody, 1);
+
+  const cryptoAbort = new AbortController();
+  const delayed = createChatGptIdSignatureVerifier({ request: async () => jwksResponse([jwk]),
+    subtle: {
+      importKey: (...args) => webcrypto.subtle.importKey(...args),
+      async verify(...args) {
+        const valid = await webcrypto.subtle.verify(...args);
+        cryptoAbort.abort();
+        return valid;
+      },
+    },
+  });
+  await assert.rejects(delayed(token, cryptoAbort.signal), /identity check cancelled/);
 });
