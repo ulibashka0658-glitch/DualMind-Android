@@ -1,4 +1,5 @@
 import { requireOptionalNativeModule } from "expo";
+import type { FixtureVerifyRs256 } from "./expo-rsa-catalog-flow-qa";
 
 // Public synthetic fixture only. Private signing material is not retained.
 const fixture = {
@@ -11,10 +12,28 @@ type RsaQaBridge = {
   verifyRs256Fixture(modulus: string, exponent: string, data: string, signature: string): Promise<boolean>;
 };
 
-export async function checkExpoLocalRsaFixture(signal: AbortSignal) {
-  if (signal.aborted) throw new Error("Local RSA check cancelled");
+function readBridge() {
   const bridge = requireOptionalNativeModule<RsaQaBridge>("DualMindLoopbackBrowserQA");
   if (!bridge || typeof bridge.verifyRs256Fixture !== "function") throw new Error("Local RSA module unavailable");
+  return bridge;
+}
+
+function encodeHex(bytes: Uint8Array) {
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export const verifyExpoLocalRs256: FixtureVerifyRs256 = async (input, signal) => {
+  if (signal?.aborted) throw new Error("Local RSA check cancelled");
+  const verified = await readBridge().verifyRs256Fixture(
+    encodeHex(input.modulus), encodeHex(input.exponent), encodeHex(input.data), encodeHex(input.signature),
+  );
+  if (signal?.aborted) throw new Error("Local RSA check cancelled");
+  return verified;
+};
+
+export async function checkExpoLocalRsaFixture(signal: AbortSignal) {
+  if (signal.aborted) throw new Error("Local RSA check cancelled");
+  const bridge = readBridge();
   const correct = await bridge.verifyRs256Fixture(fixture.n, fixture.e, fixture.data, fixture.sig);
   if (correct !== true || signal.aborted) throw new Error("Local RSA verification did not pass");
   const invalid = await bridge.verifyRs256Fixture(fixture.n, fixture.e, "00" + fixture.data.slice(2), fixture.sig);

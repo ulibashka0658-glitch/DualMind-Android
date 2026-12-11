@@ -225,7 +225,8 @@ def check_android_rsa_runtime():
     print("PASS: Android ART verified the signed RSA fixture and rejected changed data without Expo", flush=True)
 
 
-EXPO_RSA_PHASES = ["entry", "registered", "render", "effect", "dispatch", "guarded", "bridge-loaded", "verified"]
+EXPO_RSA_PHASES = ["entry", "registered", "render", "effect", "dispatch", "guarded", "bridge-loaded",
+                   "verified", "catalog-verified"]
 
 
 def expo_rsa_phases(log, pid):
@@ -293,7 +294,7 @@ def check_expo_rsa_runtime():
                 phases = expo_rsa_phases(log, pid)
                 if phases == expected:
                     log_expo_rsa_startup(pid)
-                    print("PASS: isolated Expo RSA verified the fixture and rejected changed data without network", flush=True)
+                    print("PASS: isolated Expo RSA and synthetic OAuth catalog gate verified without network", flush=True)
                     return
                 if phases != expected[:len(phases)]:
                     log_expo_rsa_startup(pid)

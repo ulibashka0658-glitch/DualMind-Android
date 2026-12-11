@@ -21,7 +21,7 @@ const hooks = registerHooks({
     }
     if (context.parentURL?.startsWith(qaRoot)) {
       if (specifier === "expo/fetch") return next(mockExpoFetch, context);
-      if (/^(?:\.\/expo-chatgpt-plan-text-qa|\.\.\/\.\.\/context\/language-model\/chatgpt-plan-text-turn)$/.test(specifier)) {
+      if (/^(?:\.\/expo-rsa-catalog-public-fixture|\.\/expo-chatgpt-plan-text-qa|\.\.\/\.\.\/context\/language-model\/chatgpt-(?:plan-catalog-session|oauth-attempt)|\.\.\/\.\.\/context\/language-model\/chatgpt-plan-text-turn)$/.test(specifier)) {
         return next(specifier + ".ts", context);
       }
     }
@@ -38,6 +38,7 @@ const { createChatGptPlanCatalogSession } = await import("../../context/language
 const { createChatGptOAuthAttempt } = await import("../../context/language-model/chatgpt-oauth-attempt.ts");
 const { createChatGptPlanModelTransport } = await import("../../context/language-model/chatgpt-plan-model-transport.ts");
 const { createChatGptIdSignatureVerifier } = await import("../../context/language-model/chatgpt-id-signature.ts");
+const { checkLocalRsaCatalogFlow } = await import("./expo-rsa-catalog-flow-qa.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -1043,4 +1044,26 @@ test("SIWC passes only selected RSA public bytes and the signed input to the nat
   });
   assert.deepEqual(await verify(token, controller.signal), claimsFixture);
   assert.equal(used, 1);
+});
+
+test("the Android QA fixture gates catalog with signed claims, rejects tampering and revokes consent", async () => {
+  let checks = 0;
+  let outputs = [];
+  await checkLocalRsaCatalogFlow(async ({ modulus, exponent, data, signature }) => {
+    checks++;
+    const key = await webcrypto.subtle.importKey("jwk", {
+      kty: "RSA", n: Buffer.from(modulus).toString("base64url"), e: Buffer.from(exponent).toString("base64url"),
+    }, signingAlgorithm, false, ["verify"]);
+    const matches = await webcrypto.subtle.verify(signingAlgorithm.name, key, signature, data);
+    outputs.push(matches);
+    return matches;
+  }, new AbortController().signal);
+  assert.equal(checks, 3);
+  assert.deepEqual(outputs, [true, false, true]);
+  await assert.rejects(checkLocalRsaCatalogFlow(async () => true, new AbortController().signal),
+    /fixture mismatch|unexpectedly authorized/);
+  const canceled = new AbortController();
+  canceled.abort();
+  await assert.rejects(checkLocalRsaCatalogFlow(async () => { assert.fail("verification after abort"); },
+    canceled.signal), /fixture mismatch/);
 });
