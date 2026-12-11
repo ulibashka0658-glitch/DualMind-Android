@@ -19,11 +19,12 @@ type StreamOptions = {
   wireLimit: number;
   signal?: AbortSignal;
   onAcceptedChunk?: () => void;
+  expectedContentType?: "text/event-stream" | "application/json";
 };
 
 export async function readBoundedResponseStream(
   open: (signal: AbortSignal) => Promise<BoundedStreamResponse>,
-  { timeoutMs, wireLimit, signal, onAcceptedChunk }: StreamOptions,
+  { timeoutMs, wireLimit, signal, onAcceptedChunk, expectedContentType = "text/event-stream" }: StreamOptions,
 ): Promise<Uint8Array> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 180_000 ||
       !Number.isSafeInteger(wireLimit) || wireLimit < 1 || wireLimit > 512 * 1024) {
@@ -74,8 +75,8 @@ export async function readBoundedResponseStream(
     if (stopped) throw stopped;
     if (!response.ok) throw new Error("HTTP status " + response.status);
     const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-    if (type !== "text/event-stream" || !response.body) {
-      throw new Error("expected event stream");
+    if (type !== expectedContentType || !response.body) {
+      throw new Error("unexpected response content type or missing body");
     }
     reader = response.body.getReader();
     const chunks: Uint8Array[] = [];

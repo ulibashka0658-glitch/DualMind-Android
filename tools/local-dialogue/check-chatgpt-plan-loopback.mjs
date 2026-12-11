@@ -32,6 +32,8 @@ const { exchangeChatGptPlanTextTurn } = await import("../../context/language-mod
 const { checkExpoLocalTextContinuity } = await import("./expo-chatgpt-plan-continuity-qa.ts");
 const { parseChatGptPlanModelCatalog } = await import("../../context/language-model/chatgpt-plan-model-catalog.ts");
 const { buildChatGptPlanRequestBody } = await import("../../context/language-model/chatgpt-plan-request-body.ts");
+const { createChatGptPlanModelCatalogLoader } =
+  await import("../../context/language-model/chatgpt-plan-model-catalog-loader.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -426,4 +428,91 @@ test("SIWC model catalog rejects malformed, ambiguous or oversized choices witho
     { models: [{ ...valid, display_name: "line\nfeed" }] },
     { models: [{ ...valid, display_name: "control\u202e" }] },
   ]) assert.throws(() => parseChatGptPlanModelCatalog(value), failed);
+});
+
+test("SIWC catalog loads only bounded UTF-8 JSON over an injected loopback transport", { timeout: 5000 }, async () => {
+  const valid = { models: [{ slug: "fixture:current", display_name: "Текущая 🌿", visibility: "list" }] };
+  const expected = [{ slug: "fixture:current", displayName: "Текущая 🌿" }];
+  const server = createServer((req, res) => {
+    assert.equal(req.method, "GET");
+    assert.equal(req.headers.authorization, undefined);
+    const type = req.url === "/wrong-mime" ? "text/event-stream" : "application/json; charset=utf-8";
+    res.writeHead(200, { "content-type": type, connection: "close" });
+    if (req.url === "/oversize") return res.end(JSON.stringify({ pad: "x".repeat(65_536), ...valid }));
+    if (req.url === "/bad-utf8") return res.end(Buffer.from([0x7b, 0x22, 0xc0, 0xaf, 0x22, 0x7d]));
+    if (req.url === "/invalid-json") return res.end("{");
+    res.end(JSON.stringify(valid));
+  });
+  const listening = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  try {
+    await listening;
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const loader = createChatGptPlanModelCatalogLoader();
+    const load = path => loader.load(signal => fetch(origin + path, { signal, redirect: "error", credentials: "omit" }));
+    assert.deepEqual(await load("/valid"), expected);
+    for (const bad of ["/wrong-mime", "/oversize", "/bad-utf8", "/invalid-json"]) {
+      await assert.rejects(load(bad), { message: "ChatGPT model catalog unavailable" });
+    }
+  } finally {
+    const stopped = once(server, "close");
+    server.close();
+    server.closeAllConnections();
+    await stopped;
+  }
+});
+
+test("SIWC catalog cancels an old account and discards a late body without affecting the next load", { timeout: 5000 }, async () => {
+  const loader = createChatGptPlanModelCatalogLoader();
+  let deliver, markDisposed, oldSignal;
+  const late = new Promise(resolve => { deliver = resolve; });
+  const bodyDisposed = new Promise(resolve => { markDisposed = resolve; });
+  const old = loader.load(signal => { oldSignal = signal; return late; });
+  const expectedCancel = assert.rejects(old, { message: "ChatGPT model catalog cancelled" });
+  void expectedCancel.catch(() => undefined);
+  try {
+    loader.invalidate();
+    await expectedCancel;
+    assert.equal(oldSignal.aborted, true);
+    const valid = { models: [{ slug: "fixture:new", display_name: "New", visibility: "list" }] };
+    const next = await loader.load(async signal => {
+      assert.equal(signal.aborted, false);
+      return new Response(JSON.stringify(valid), { headers: { "content-type": "application/json" } });
+    });
+    assert.deepEqual(next, [{ slug: "fixture:new", displayName: "New" }]);
+    deliver(new Response(new ReadableStream({ cancel: markDisposed }), {
+      headers: { "content-type": "application/json" },
+    }));
+    await bodyDisposed;
+  } finally {
+    deliver(new Response(null));
+  }
+  const abort = new AbortController();
+  abort.abort();
+  let opened = false;
+  await assert.rejects(loader.load(() => { opened = true; }, abort.signal),
+    { message: "ChatGPT model catalog cancelled" });
+  assert.equal(opened, false);
+});
+
+test("SIWC catalog will not open a stale transport after a synchronous abort listener starts a newer load", async () => {
+  const loader = createChatGptPlanModelCatalogLoader();
+  const valid = { models: [{ slug: "fixture:latest", display_name: "Latest", visibility: "list" }] };
+  let newest;
+  const old = loader.load(signal => {
+    signal.addEventListener("abort", () => {
+      newest = loader.load(async () => new Response(JSON.stringify(valid), {
+        headers: { "content-type": "application/json" },
+      }));
+    }, { once: true });
+    return new Promise(() => {});
+  });
+  const expectedCancel = assert.rejects(old, { message: "ChatGPT model catalog cancelled" });
+  void expectedCancel.catch(() => undefined);
+  let opened = false;
+  await assert.rejects(loader.load(() => { opened = true; }),
+    { message: "ChatGPT model catalog cancelled" });
+  await expectedCancel;
+  assert.equal(opened, false);
+  assert.deepEqual(await newest, [{ slug: "fixture:latest", displayName: "Latest" }]);
 });
