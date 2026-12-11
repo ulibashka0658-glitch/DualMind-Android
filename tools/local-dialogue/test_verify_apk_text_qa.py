@@ -58,3 +58,18 @@ class VerifyApkTextQaTest(unittest.TestCase):
                     for qa in (False, True):
                         with self.assertRaisesRegex(ValueError, "button entry mismatch"):
                             verify(apk, qa)
+
+    def test_continuity_marker_only_in_automatic_two_turn_transport(self):
+        transport = b"DUALMIND_CI_EXPO_TRANSPORT_V1"
+        with tempfile.TemporaryDirectory() as work:
+            for encoding in ("ascii", "utf-16le"):
+                with self.subTest(encoding=encoding):
+                    marker = "DUALMIND_CI_EXPO_CONTINUITY_V1".encode(encoding)
+                    apk = self.make_apk(Path(work), [(BUNDLE, ENDPOINT + transport + marker)])
+                    verify(apk, True, True, False, True)
+                    with self.assertRaisesRegex(ValueError, "continuity entry mismatch"):
+                        verify(apk, True, True)
+                    button = b"DUALMIND_CI_EXPO_BUTTON_V1"
+                    apk = self.make_apk(Path(work), [(BUNDLE, ENDPOINT + transport + marker + button)])
+                    with self.assertRaisesRegex(ValueError, "continuity entry mismatch"):
+                        verify(apk, True, True, True, True)

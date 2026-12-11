@@ -16,6 +16,8 @@ else
 fi
 button_flag="${DUALMIND_CI_EXPO_BUTTON:-0}"
 [[ "$button_flag" == 0 || ( "$button_flag" == 1 && "$mode" == --text-transport ) ]] || exit 2
+continuity_flag="${DUALMIND_CI_EXPO_CONTINUITY:-0}"
+[[ "$continuity_flag" == 0 || ( "$continuity_flag" == 1 && "$mode" == --text-transport && "$button_flag" == 0 ) ]] || exit 2
 emulator_env=(env)
 emulator_args=()
 if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then

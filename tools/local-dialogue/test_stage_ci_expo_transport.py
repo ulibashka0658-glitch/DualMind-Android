@@ -3,7 +3,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from stage_ci_expo_transport import BUTTON_FLAG, BUTTON_SOURCE, ENTRY, EXPECTED, SOURCE, stage
+from stage_ci_expo_transport import (
+    BUTTON_FLAG, BUTTON_SOURCE, CONTINUITY_FLAG, CONTINUITY_SOURCE, ENTRY, EXPECTED, SOURCE, stage,
+)
 
 
 class StageCiExpoTransportTest(unittest.TestCase):
@@ -55,3 +57,12 @@ class StageCiExpoTransportTest(unittest.TestCase):
             stage(self.root, {**EXPECTED, BUTTON_FLAG: "1"})
         self.assertFalse((self.root / ENTRY).exists())
         self.assertEqual(self.package.read_bytes(), before)
+
+    def test_continuity_only_stages_the_automatic_two_turn_entry(self):
+        continuity = self.root / CONTINUITY_SOURCE
+        continuity.write_bytes(b"synthetic CI-only two-turn entry bytes\n")
+        with self.assertRaisesRegex(ValueError, "Invalid isolated Expo continuity mode"):
+            stage(self.root, {**EXPECTED, BUTTON_FLAG: "1", CONTINUITY_FLAG: "1"})
+        self.assertFalse((self.root / ENTRY).exists())
+        stage(self.root, {**EXPECTED, CONTINUITY_FLAG: "1"})
+        self.assertEqual((self.root / ENTRY).read_bytes(), continuity.read_bytes())

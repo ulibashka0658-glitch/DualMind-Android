@@ -222,10 +222,15 @@ def check_emulator(*, text_turn=False, text_transport=False):
     manual_button = os.getenv("DUALMIND_CI_EXPO_BUTTON", "0")
     if manual_button not in {"0", "1"} or (manual_button == "1" and not text_transport):
         raise RuntimeError("Expo button mode requires the isolated transport build")
+    continuity = os.getenv("DUALMIND_CI_EXPO_CONTINUITY", "0")
+    if continuity not in {"0", "1"} or (continuity == "1" and (not text_transport or manual_button == "1")):
+        raise RuntimeError("Expo continuity mode requires the isolated automatic transport build")
     if text_transport:
         if os.getenv("GITHUB_EVENT_NAME") != "push":
             raise RuntimeError("Isolated Expo transport requires a push build")
-        if manual_button == "1":
+        if continuity == "1":
+            check_text_transport(continuity=True)
+        elif manual_button == "1":
             check_text_transport(manual_button=True)
             check_text_transport_background(manual_button=True)
         else:
@@ -281,9 +286,12 @@ def check_provider():
 
 
 @contextmanager
-def text_fixture(*, hold_open=False, ci_ready=False):
+def text_fixture(*, hold_open=False, ci_ready=False, continuity=False):
     fixture = Path(__file__).parent / "local-dialogue" / "chatgpt_plan_expo_probe.py"
-    flag = "--ci-held" if hold_open and ci_ready else "--hold-open" if hold_open else "--ci-ready" if ci_ready else None
+    if continuity and (hold_open or not ci_ready):
+        raise ValueError("Continuity requires readiness and two completed turns")
+    flag = ("--ci-continuity" if continuity else "--ci-held" if hold_open and ci_ready
+            else "--hold-open" if hold_open else "--ci-ready" if ci_ready else None)
     flags = [flag] if flag else []
     args = [sys.executable, "-B", str(fixture), *flags]
     with tempfile.TemporaryFile() as output:
@@ -395,8 +403,17 @@ def press_isolated_button(read):
     return pid
 
 
-def check_text_transport(*, manual_button=False):
-    with text_fixture(ci_ready=True) as read:
+def continuity_fixture_complete(log):
+    return [line for line in log.splitlines() if line.startswith("local-text: ")] == [
+        "local-text: ci-ready",
+        "local-text: request-seen", "local-text: turn-1-accepted", "local-text: completed-frame-sent",
+        "local-text: request-seen", "local-text: turn-2-accepted", "local-text: completed-frame-sent",
+    ]
+
+
+def check_text_transport(*, manual_button=False, continuity=False):
+    fixture = text_fixture(ci_ready=True, continuity=True) if continuity else text_fixture(ci_ready=True)
+    with fixture as read:
         try:
             output = adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
             start = transport_start_state(output)
@@ -431,8 +448,18 @@ def check_text_transport(*, manual_button=False):
                 continue
             if "guard-refused" in last or "failed" in last:
                 raise RuntimeError(f"Android Expo transport did not complete: {last}")
-            ready, seen, refused, frames = transport_fixture_counts(read())
-            if last == ["started", "completed"] and (ready, seen, refused, frames) == (1, 1, 0, 1):
+            fixture_log = read()
+            ready, seen, refused, frames = transport_fixture_counts(fixture_log)
+            fixture_ok = (continuity_fixture_complete(fixture_log) if continuity else
+                          (ready, seen, refused, frames) == (1, 1, 0, 1))
+            if last == ["started", "completed"] and fixture_ok:
+                if continuity:
+                    mode = re.findall(r"^[ID]/ReactNativeJS\(\s*\d+\):\s*DUALMIND_CI_EXPO_CONTINUITY_V1\s*$",
+                                      log, re.M)
+                    if len(mode) != 1:
+                        raise RuntimeError("No matching isolated Expo continuity entry in the QA process")
+                    print("PASS: isolated Android Expo client carried the first synthetic reply into the second turn", flush=True)
+                    return
                 if manual_button and button_markers(log) != ["mounted", "pressed"]:
                     raise RuntimeError("No matching isolated button press in the QA process")
                 prefix = "after a QA button tap: " if manual_button else ""

@@ -8,6 +8,8 @@ import sys
 SOURCE = Path("tools/local-dialogue/android-ci-expo-entry.tsx.in")
 BUTTON_SOURCE = Path("tools/local-dialogue/android-ci-expo-button-entry.tsx.in")
 BUTTON_FLAG = "DUALMIND_CI_EXPO_BUTTON"
+CONTINUITY_FLAG = "DUALMIND_CI_EXPO_CONTINUITY"
+CONTINUITY_SOURCE = Path("tools/local-dialogue/android-ci-expo-continuity-entry.tsx.in")
 ENTRY = Path("dualmind-ci-expo-entry.tsx")
 EXPECTED = {
     "GITHUB_ACTIONS": "true",
@@ -27,7 +29,10 @@ def stage(root, environment):
     button = environment.get(BUTTON_FLAG, "0")
     if button not in {"0", "1"}:
         raise ValueError("Invalid isolated Expo button mode")
-    source_path = BUTTON_SOURCE if button == "1" else SOURCE
+    continuity = environment.get(CONTINUITY_FLAG, "0")
+    if continuity not in {"0", "1"} or button == continuity == "1":
+        raise ValueError("Invalid isolated Expo continuity mode")
+    source_path = CONTINUITY_SOURCE if continuity == "1" else BUTTON_SOURCE if button == "1" else SOURCE
     package = root / "package.json"
     manifest = json.loads(package.read_text(encoding="utf-8"))
     if manifest.get("main") != "expo-router/entry" or (root / ENTRY).exists():
