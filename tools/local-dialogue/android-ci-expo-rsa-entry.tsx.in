@@ -30,7 +30,7 @@ async function verifyFixture(signal: AbortSignal) {
   mark("verified");
   const { checkLocalRsaCatalogFlow } = await import("./tools/local-dialogue/expo-rsa-catalog-flow-qa");
   await checkLocalRsaCatalogFlow(verifyExpoLocalRs256, signal);
-  if (!signal.aborted) mark("catalog-verified");
+  if (!signal.aborted) mark("catalog-text-verified");
 }
 
 const startFixture = createLocalRsaDispatch(verifyFixture, mark);

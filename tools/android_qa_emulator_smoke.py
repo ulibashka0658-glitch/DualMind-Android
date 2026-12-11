@@ -226,7 +226,7 @@ def check_android_rsa_runtime():
 
 
 EXPO_RSA_PHASES = ["entry", "registered", "render", "effect", "dispatch", "guarded", "bridge-loaded",
-                   "verified", "catalog-verified"]
+                   "verified", "catalog-text-verified"]
 
 
 def expo_rsa_phases(log, pid):
@@ -294,7 +294,7 @@ def check_expo_rsa_runtime():
                 phases = expo_rsa_phases(log, pid)
                 if phases == expected:
                     log_expo_rsa_startup(pid)
-                    print("PASS: isolated Expo RSA and synthetic OAuth catalog gate verified without network", flush=True)
+                    print("PASS: isolated Expo RSA, synthetic OAuth catalog and authorized text verified without network", flush=True)
                     return
                 if phases != expected[:len(phases)]:
                     log_expo_rsa_startup(pid)

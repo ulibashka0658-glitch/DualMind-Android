@@ -1067,3 +1067,160 @@ test("the Android QA fixture gates catalog with signed claims, rejects tampering
   await assert.rejects(checkLocalRsaCatalogFlow(async () => { assert.fail("verification after abort"); },
     canceled.signal), /fixture mismatch/);
 });
+
+const responsesEndpoint = "https://api.openai.com/v1/responses";
+const authorizedTurn = {
+  model: "fixture:grant",
+  messages: [{ role: "user", content: "Локальный текстовый запрос 🌿" }],
+  requireServerOutputCap: false,
+};
+function offlineTextResponse(message, url = responsesEndpoint, redirected = false) {
+  const { delta, completed } = turnFrames(message, "offline_fixture");
+  const out = new Response(delta + completed, { headers: { "content-type": "text/event-stream" } });
+  return { url, redirected, ok: out.ok, status: out.status, body: out.body, headers: out.headers };
+}
+
+test("a signed grant and its authenticated catalog allow one explicitly configured offline text turn", async () => {
+  const session = createChatGptPlanCatalogSession();
+  const controller = new AbortController();
+  const flow = await signedGrantFixture();
+  let requests = 0;
+  const send = async (url, init) => {
+    requests++;
+    assert.equal(url, responsesEndpoint);
+    assert.equal(init.method, "POST");
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    assert.deepEqual(init.headers, { Accept: "text/event-stream", "Content-Type": "application/json",
+      Authorization: "Bearer fixture.grant" });
+    assert.deepEqual(JSON.parse(init.body), {
+      model: authorizedTurn.model, input: authorizedTurn.messages, stream: true, store: false,
+    });
+    return offlineTextResponse("Локальная реплика 🌿");
+  };
+  await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, send, controller.signal), /authorization unavailable/);
+  assert.equal(await grantSignIn(session, flow, controller.signal), "verified");
+  await session.loadCatalog(async () => catalogResponse("grant")); // Not authenticated; must not authorize text.
+  await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, send, controller.signal), /authorization unavailable/);
+  const externalModels = await session.loadAuthorizedCatalog(async () => grantResponse());
+  externalModels.splice(0, 1, { slug: "fixture:tampered", displayName: "tampered" });
+  await assert.rejects(session.exchangeAuthorizedText({ ...authorizedTurn, model: "fixture:tampered" },
+    send, controller.signal), /authorization unavailable/);
+  await assert.rejects(session.exchangeAuthorizedText({ ...authorizedTurn, requireServerOutputCap: undefined },
+    send, controller.signal), /does not enforce a server output cap/);
+  assert.equal(await session.exchangeAuthorizedText(authorizedTurn, send, controller.signal), "Локальная реплика 🌿");
+  controller.abort();
+  await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, send, new AbortController().signal));
+  assert.equal(requests, 1);
+});
+
+test("revoking a text grant while waiting for headers aborts transport and discards a late body", async () => {
+  const session = createChatGptPlanCatalogSession();
+  const consent = new AbortController();
+  const caller = new AbortController();
+  assert.equal(await grantSignIn(session, await signedGrantFixture(), consent.signal), "verified");
+  await session.loadAuthorizedCatalog(async () => grantResponse());
+  let entered, release;
+  let opens = 0, discarded = 0;
+  const during = new Promise(resolve => { entered = resolve; });
+  const result = session.exchangeAuthorizedText(authorizedTurn, (_url, init) => new Promise(resolve => {
+    opens++;
+    entered(init.signal);
+    release = () => resolve({
+      ...offlineTextResponse("not published"),
+      body: new ReadableStream({ cancel() { discarded++; } }),
+    });
+  }), caller.signal);
+  const canceled = assert.rejects(result, /text request cancelled/);
+  const transportSignal = await during;
+  await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, async () => {
+    opens++;
+    return offlineTextResponse("never sent");
+  }, caller.signal), /authorization unavailable/);
+  consent.abort();
+  await canceled;
+  assert.equal(transportSignal.aborted, true);
+  assert.equal(caller.signal.aborted, false);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(discarded, 1);
+  assert.equal(opens, 1);
+});
+
+test("refresh, expiry or redirect cannot return a stale text reply", async () => {
+  const session = createChatGptPlanCatalogSession();
+  let now = 100;
+  const flow = await makePlanSessionFixture({
+    tokenUrl: tokenEndpoint, tokenFields: grantFields, nowSeconds: () => now,
+  });
+  const caller = new AbortController();
+  await grantSignIn(session, flow);
+  await session.loadAuthorizedCatalog(async () => grantResponse());
+  let opened = 0;
+  for (const [url, redirected] of [[responsesEndpoint, true], ["https://fixture.invalid/responses", false]]) {
+    await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, async () => {
+      opened++;
+      return offlineTextResponse("not published", url, redirected);
+    }, caller.signal), /response unavailable/);
+  }
+  let enter, finish;
+  const waiting = new Promise(resolve => { enter = resolve; });
+  const pending = session.exchangeAuthorizedText(authorizedTurn, (_url, init) => new Promise(resolve => {
+    opened++;
+    enter(init.signal);
+    finish = resolve;
+  }), caller.signal);
+  const canceled = assert.rejects(pending, /request cancelled/);
+  const signal = await waiting;
+  await session.loadAuthorizedCatalog(async () => grantResponse());
+  await canceled;
+  assert.equal(signal.aborted, true);
+  finish(offlineTextResponse("replaced"));
+  await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, async () => {
+    opened++;
+    now = 120;
+    return offlineTextResponse("expired");
+  }, caller.signal), /response unavailable/);
+  await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, async () => {
+    opened++;
+    return offlineTextResponse("not sent");
+  }, caller.signal), /authorization unavailable/);
+  assert.equal(opened, 4);
+  session.revoke();
+});
+
+test("cancelling one authorized stream releases its reader without revoking a later local turn", async () => {
+  const session = createChatGptPlanCatalogSession();
+  const consent = new AbortController();
+  const caller = new AbortController();
+  await grantSignIn(session, await signedGrantFixture(), consent.signal);
+  await session.loadAuthorizedCatalog(async () => grantResponse());
+  const { delta } = turnFrames("незавершённое сообщение", "partial_offline");
+  let notifyRead, read = false, discarded = 0;
+  const reading = new Promise(resolve => { notifyRead = resolve; });
+  const held = new ReadableStream({
+    pull(controller) {
+      if (!read) {
+        read = true;
+        controller.enqueue(new TextEncoder().encode(delta));
+        return;
+      }
+      notifyRead();
+    },
+    cancel() { discarded++; },
+  });
+  const result = session.exchangeAuthorizedText(authorizedTurn, async () => ({
+    ...offlineTextResponse("unused"),
+    body: held,
+  }), caller.signal);
+  const canceled = assert.rejects(result, /text request cancelled/);
+  await reading;
+  caller.abort();
+  await canceled;
+  assert.equal(discarded, 1);
+  assert.equal(consent.signal.aborted, false);
+  assert.equal(await session.exchangeAuthorizedText(authorizedTurn,
+    async () => offlineTextResponse("следующий запрос"), new AbortController().signal), "следующий запрос");
+  session.revoke();
+});

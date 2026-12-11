@@ -1,6 +1,7 @@
 import { createChatGptIdSignatureVerifier } from "./chatgpt-id-signature";
 import { finishChatGptPlanIdentity } from "./chatgpt-oauth-finish";
 import { createChatGptPlanModelCatalogLoader } from "./chatgpt-plan-model-catalog-loader";
+import { exchangeChatGptPlanTextTurn } from "./chatgpt-plan-text-turn";
 
 import { createChatGptPlanModelTransport } from "./chatgpt-plan-model-transport";
 
@@ -16,6 +17,9 @@ type FinishAdapters = Pick<Finish[3], "request" | "nowSeconds"> & (
 type ModelRequest = Parameters<typeof createChatGptPlanModelTransport>[0]["request"];
 type Loader = ReturnType<typeof createChatGptPlanModelCatalogLoader>;
 type CatalogResponse = ReturnType<Parameters<Loader["load"]>[0]>;
+type TextInput = Omit<Parameters<typeof exchangeChatGptPlanTextTurn>[0], "grantedScopes">;
+type TextRequest = ModelRequest;
+const RESPONSES_URL = "https://api.openai.com/v1/responses";
 
 type Session = {
   identity?: Identity;
@@ -25,6 +29,9 @@ type Session = {
   onRevoke: () => void;
   signIn: AbortController;
   catalog: Loader;
+  catalogVersion: number;
+  allowedModels?: Set<string>;
+  activeText?: AbortController;
 };
 
 /**
@@ -34,12 +41,19 @@ type Session = {
  */
 export function createChatGptPlanCatalogSession() {
   let current: Session | null = null;
+  const invalidateText = (session: Session) => {
+    const active = session.activeText;
+    session.activeText = undefined;
+    session.allowedModels = undefined;
+    active?.abort();
+  };
   const close = (session: Session) => {
     if (current === session) current = null;
     session.consent.removeEventListener("abort", session.onRevoke);
     session.identity = undefined;
     session.access = undefined;
     session.nowSeconds = undefined;
+    invalidateText(session);
     session.signIn.abort();
     session.catalog.invalidate();
   };
@@ -71,7 +85,7 @@ export function createChatGptPlanCatalogSession() {
       const previous = current;
       const session: Session = {
         consent: consent.signal, onRevoke: () => close(session),
-        signIn: new AbortController(), catalog: createChatGptPlanModelCatalogLoader(),
+        signIn: new AbortController(), catalog: createChatGptPlanModelCatalogLoader(), catalogVersion: 0,
       };
       current = session;
       session.consent.addEventListener("abort", session.onRevoke, { once: true });
@@ -113,6 +127,11 @@ export function createChatGptPlanCatalogSession() {
       const session = current;
       if (!session?.access || !session.nowSeconds) throw new Error("ChatGPT plan access unavailable");
       const nowSeconds = session.nowSeconds;
+      const version = ++session.catalogVersion;
+      invalidateText(session);
+      if (current !== session || version !== session.catalogVersion) {
+        throw new Error("ChatGPT model catalog cancelled");
+      }
       const transport = createChatGptPlanModelTransport({
         nowSeconds() {
           const now = nowSeconds();
@@ -129,7 +148,79 @@ export function createChatGptPlanCatalogSession() {
           return { identity, ...session.access };
         },
       });
-      return loadCatalog(transport, signal);
+      const models = await loadCatalog(transport, signal);
+      const now = nowSeconds();
+      if (current !== session || session.consent.aborted || signal?.aborted || version !== session.catalogVersion ||
+          !session.access || !Number.isFinite(now) || now < 0 || now >= session.access.expiresAtSeconds) {
+        throw new Error("ChatGPT model catalog cancelled");
+      }
+      session.allowedModels = new Set(models.map(model => model.slug));
+      return models;
+    },
+    /**
+     * One turn in the currently verified session. The caller must inject I/O
+     * and explicitly accept that the server does not enforce an output cap.
+     */
+    async exchangeAuthorizedText(input: TextInput, request: TextRequest, caller: AbortSignal) {
+      if (input.requireServerOutputCap !== false) {
+        throw new Error("ChatGPT plan does not enforce a server output cap");
+      }
+      const session = current;
+      const grant = session?.access;
+      const nowSeconds = session?.nowSeconds;
+      const model = input.model;
+      if (!session?.identity || !grant || !nowSeconds || session.consent.aborted || caller.aborted ||
+          !session.allowedModels?.has(model) || session.activeText ||
+          !grant.scopes.includes("chatgpt.tokens.use.direct") || !grant.scopes.includes("resource.invoke")) {
+        throw new Error("ChatGPT text authorization unavailable");
+      }
+      const operation = new AbortController();
+      const checkCurrent = () => {
+        const now = nowSeconds();
+        if (current !== session || session.activeText !== operation || session.consent.aborted ||
+            caller.aborted || operation.signal.aborted || session.access !== grant ||
+            !session.allowedModels?.has(model) || !Number.isFinite(now) || now < 0 || now >= grant.expiresAtSeconds) {
+          throw new Error("ChatGPT text authorization unavailable");
+        }
+        return now;
+      };
+      session.activeText = operation;
+      const abort = () => operation.abort();
+      caller.addEventListener("abort", abort, { once: true });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const authorizationBudgetMs = (grant.expiresAtSeconds - checkCurrent()) * 1_000;
+        // The text reader already enforces a 60-second timeout; use a shorter
+        // timer only if this grant expires before that timeout.
+        if (authorizationBudgetMs <= 60_000) timer = setTimeout(abort, Math.max(1, Math.ceil(authorizationBudgetMs)));
+        const text = await exchangeChatGptPlanTextTurn({
+          model, messages: input.messages, grantedScopes: grant.scopes, requireServerOutputCap: false,
+        }, async (body, signal) => {
+          checkCurrent();
+          const response = await request(RESPONSES_URL, {
+            method: "POST",
+            headers: { Accept: "text/event-stream", "Content-Type": "application/json",
+              Authorization: "Bearer " + grant.accessToken },
+            credentials: "omit", redirect: "error", cache: "no-store", body, signal,
+          });
+          try {
+            checkCurrent();
+            if (signal.aborted || response.redirected !== false || response.url !== RESPONSES_URL) throw new Error();
+          } catch {
+            if (response.body) {
+              try { void response.body.cancel().catch(() => undefined); } catch { /* No adapter details. */ }
+            }
+            throw new Error("ChatGPT text transport unavailable");
+          }
+          return response;
+        }, operation.signal);
+        checkCurrent();
+        return text;
+      } finally {
+        clearTimeout(timer);
+        caller.removeEventListener("abort", abort);
+        if (session.activeText === operation) session.activeText = undefined;
+      }
     },
   };
 }
