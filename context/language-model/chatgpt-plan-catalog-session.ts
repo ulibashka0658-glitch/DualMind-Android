@@ -1,3 +1,4 @@
+import { createChatGptIdSignatureVerifier } from "./chatgpt-id-signature";
 import { finishChatGptPlanIdentity } from "./chatgpt-oauth-finish";
 import { createChatGptPlanModelCatalogLoader } from "./chatgpt-plan-model-catalog-loader";
 
@@ -6,7 +7,12 @@ import { createChatGptPlanModelTransport } from "./chatgpt-plan-model-transport"
 type Finish = Parameters<typeof finishChatGptPlanIdentity>;
 type Identity = Readonly<Parameters<Finish[3]["commitIdentity"]>[0]>;
 type PlanAccess = NonNullable<Parameters<Finish[3]["commitIdentity"]>[1]>;
-type FinishAdapters = Omit<Finish[3], "commitIdentity" | "capturePlanAccess">;
+type LegacyVerifier = NonNullable<Finish[3]["verifySignature"]>;
+type VerifierAdapters = Parameters<typeof createChatGptIdSignatureVerifier>[0];
+type FinishAdapters = Pick<Finish[3], "request" | "nowSeconds"> & (
+  | { verifySignature: LegacyVerifier; signatureVerification?: never }
+  | { signatureVerification: VerifierAdapters; verifySignature?: never }
+);
 type ModelRequest = Parameters<typeof createChatGptPlanModelTransport>[0]["request"];
 type Loader = ReturnType<typeof createChatGptPlanModelCatalogLoader>;
 type CatalogResponse = ReturnType<Parameters<Loader["load"]>[0]>;
@@ -73,8 +79,13 @@ export function createChatGptPlanCatalogSession() {
         if (previous) close(previous);
         if (session.consent.aborted || current !== session) throw new Error("ChatGPT sign-in canceled");
         const prepared: { identity?: Identity; access?: PlanAccess } = {};
+        const verifier = adapters.signatureVerification !== undefined
+          ? { verifySignatureForAttempt: createChatGptIdSignatureVerifier(adapters.signatureVerification) }
+          : { verifySignature: adapters.verifySignature };
         const result = await finishChatGptPlanIdentity(attempt, callbackUrl, session.signIn.signal, {
-          ...adapters,
+          ...verifier,
+          request: adapters.request,
+          nowSeconds: adapters.nowSeconds,
           capturePlanAccess: options?.capturePlanAccess === true,
           commitIdentity(identity, access) {
             prepared.identity = Object.freeze({ ...identity });

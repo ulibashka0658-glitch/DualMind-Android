@@ -10,7 +10,10 @@ type PlanAccess = Readonly<{
   expiresAtSeconds: number;
   accessToken: string;
 }>;
-type Dependencies = Omit<IdentityDependencies, "exchange" | "saveIdentity"> & {
+type SignatureVerifier =
+  | { verifySignature: IdentityDependencies["verifySignature"]; verifySignatureForAttempt?: never }
+  | { verifySignature?: never; verifySignatureForAttempt: (token: string, signal: AbortSignal) => Promise<unknown> };
+type Dependencies = Omit<IdentityDependencies, "exchange" | "saveIdentity" | "verifySignature"> & SignatureVerifier & {
   request: (url: string, init: RequestInit) => Promise<Response>;
   // Synchronous publication only. An async store must stage and guard its own commit.
   capturePlanAccess?: boolean;
@@ -157,7 +160,9 @@ export async function finishChatGptPlanIdentity(
       async verifySignature(token) {
         active();
         try {
-          return await awaitAbortable(signal, () => deps.verifySignature(token));
+          return await awaitAbortable(signal, () => deps.verifySignatureForAttempt
+            ? deps.verifySignatureForAttempt(token, signal)
+            : deps.verifySignature(token));
         } catch {
           active();
           throw new Error("ChatGPT identity signature could not be verified");

@@ -551,7 +551,7 @@ async function makePlanSessionFixture({
       return signature ? signature(claims) : Promise.resolve(claims);
     },
   };
-  return { attempt, callback, adapters, get opens() { return opens; } };
+  return { attempt, callback, adapters, claims, get opens() { return opens; } };
 }
 
 function catalogResponse(suffix) {
@@ -860,9 +860,12 @@ function signingFixture() {
     }, true, ["sign", "verify"]);
     const real = await webcrypto.subtle.exportKey("jwk", pair.publicKey);
     const jwk = { ...real, kid: fixtureHeader.kid, alg: "RS256", use: "sig" };
-    const prefix = b64Json(fixtureHeader) + "." + b64Json(claimsFixture);
-    const signature = await webcrypto.subtle.sign(signingAlgorithm.name, pair.privateKey, Buffer.from(prefix));
-    return { jwk, token: prefix + "." + Buffer.from(signature).toString("base64url") };
+    const sign = async claims => {
+      const prefix = b64Json(fixtureHeader) + "." + b64Json(claims);
+      const signature = await webcrypto.subtle.sign(signingAlgorithm.name, pair.privateKey, Buffer.from(prefix));
+      return prefix + "." + Buffer.from(signature).toString("base64url");
+    };
+    return { jwk, sign, token: await sign(claimsFixture) };
   })();
   return rsaFixture;
 }
@@ -960,4 +963,62 @@ test("SIWC ID token verifier never returns claims after JWKS cancellation or dur
     },
   });
   await assert.rejects(delayed(token, cryptoAbort.signal), /identity check cancelled/);
+});
+
+async function signedGrantFixture(patch = {}, request) {
+  const { jwk, sign } = await signingFixture();
+  const tokenFields = { ...grantFields };
+  const flow = await makePlanSessionFixture({ tokenUrl: tokenEndpoint, tokenFields });
+  tokenFields.id_token = await sign({ ...flow.claims, ...patch });
+  const { nowSeconds, request: exchange } = flow.adapters;
+  return { ...flow, adapters: { nowSeconds, request: exchange,
+    signatureVerification: { subtle: webcrypto.subtle, request: request ?? (async () => jwksResponse([jwk])) },
+  } };
+}
+
+test("SIWC real signature gates the synthetic OAuth grant and catalog adapter", async () => {
+  const session = createChatGptPlanCatalogSession();
+  let requests = 0;
+  const catalog = async (url, init) => {
+    requests++;
+    assert.equal(url, modelEndpoint);
+    assert.equal(init.headers.Authorization, "Bearer fixture.grant");
+    return grantResponse();
+  };
+  const good = await signedGrantFixture();
+  assert.equal(await grantSignIn(session, good), "verified");
+  assert.deepEqual(await session.loadAuthorizedCatalog(catalog), [{ slug: "fixture:grant", displayName: "grant" }]);
+  for (const claims of [
+    { iss: "https://fixture.invalid" }, { aud: "otro-client" }, { nonce: "another" }, { exp: 100 },
+  ]) {
+    await assert.rejects(grantSignIn(session, await signedGrantFixture(claims)));
+    await assert.rejects(session.loadAuthorizedCatalog(catalog), /plan access unavailable/);
+  }
+  assert.equal(requests, 1);
+});
+
+test("SIWC revoking during key fetch aborts the signed OAuth attempt before catalog", async () => {
+  const session = createChatGptPlanCatalogSession();
+  const consent = new AbortController();
+  let entered, finishKeys;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const flow = await signedGrantFixture({}, (_url, init) => new Promise(resolve => {
+    finishKeys = resolve;
+    entered(init.signal);
+  }));
+  const canceled = assert.rejects(grantSignIn(session, flow, consent.signal), /sign-in canceled/);
+  const transportSignal = await waiting;
+  consent.abort();
+  await canceled;
+  assert.equal(transportSignal.aborted, true);
+  let discards = 0;
+  finishKeys({ ok: true, status: 200, url: jwksEndpoint, redirected: false,
+    headers: new Headers({ "content-type": "application/json" }),
+    body: new ReadableStream({ cancel() { discards++; } }),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(discards, 1);
+  let catalogRequests = 0;
+  await assert.rejects(session.loadAuthorizedCatalog(async () => { catalogRequests++; }), /plan access unavailable/);
+  assert.equal(catalogRequests, 0);
 });
