@@ -36,6 +36,7 @@ const { createChatGptPlanModelCatalogLoader } =
   await import("../../context/language-model/chatgpt-plan-model-catalog-loader.ts");
 const { createChatGptPlanCatalogSession } = await import("../../context/language-model/chatgpt-plan-catalog-session.ts");
 const { createChatGptOAuthAttempt } = await import("../../context/language-model/chatgpt-oauth-attempt.ts");
+const { createChatGptPlanModelTransport } = await import("../../context/language-model/chatgpt-plan-model-transport.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -634,4 +635,96 @@ test("SIWC revocation during verification cannot publish the identity later", as
   await new Promise(resolve => setImmediate(resolve));
   await assert.rejects(session.loadCatalog(() => { throw new Error("must not open"); }),
     { message: "ChatGPT plan session unavailable" });
+});
+
+const modelEndpoint = "https://api.openai.com/v1/models";
+const modelAccount = { issuer: "https://auth.openai.com", clientId: "fixture-client", subject: "fixture-user" };
+const fixtureCredential = {
+  identity: modelAccount, expiresAtSeconds: 120,
+  scopes: ["chatgpt.tokens.use.direct", "resource.invoke"], accessToken: "fixture.access-token",
+};
+
+test("SIWC model transport uses only the pinned catalog and a matching current credential", async () => {
+  const session = createChatGptPlanCatalogSession();
+  const consent = new AbortController();
+  const fixture = await makePlanSessionFixture();
+  assert.equal(await session.finishSignIn(fixture.attempt, fixture.callback,
+    { approved: true, signal: consent.signal }, fixture.adapters), "verified");
+  let sent = 0;
+  const transport = createChatGptPlanModelTransport({
+    nowSeconds: () => 100,
+    readVerifiedCredential: async identity => {
+      assert.deepEqual(identity, modelAccount);
+      return fixtureCredential;
+    },
+    request: async (url, init) => {
+      sent++;
+      assert.equal(url, modelEndpoint);
+      assert.equal(init.method, "GET");
+      assert.deepEqual(init.headers, { Accept: "application/json", Authorization: "Bearer fixture.access-token" });
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.redirect, "error");
+      assert.equal(init.cache, "no-store");
+      assert.equal(init.signal.aborted, false);
+      const local = catalogResponse("linked");
+      return { ok: local.ok, status: local.status, headers: local.headers, body: local.body,
+        url: modelEndpoint, redirected: false };
+    },
+  });
+  assert.deepEqual(await session.loadCatalog(transport), [{ slug: "fixture:linked", displayName: "linked" }]);
+  assert.equal(sent, 1);
+});
+
+test("SIWC model transport refuses wrong, expired or malformed credentials before opening", async () => {
+  let opened = 0;
+  for (const credential of [
+    null,
+    { ...fixtureCredential, identity: { ...modelAccount, subject: "another" } },
+    { ...fixtureCredential, identity: { ...modelAccount, clientId: "another" } },
+    { ...fixtureCredential, expiresAtSeconds: 100 },
+    { ...fixtureCredential, accessToken: "fixture.access-token\n" },
+    { ...fixtureCredential, accessToken: "fixture.access-token\r\nAuthorization: other" },
+    { ...fixtureCredential, scopes: ["resource.invoke"] },
+  ]) {
+    const transport = createChatGptPlanModelTransport({
+      nowSeconds: () => 100, readVerifiedCredential: async () => credential,
+      request: async () => { opened++; },
+    });
+    await assert.rejects(transport(modelAccount, new AbortController().signal), {
+      message: "ChatGPT model transport unavailable",
+    });
+  }
+  assert.equal(opened, 0);
+});
+
+test("SIWC model transport never sends when cancelled during credential lookup", async () => {
+  let deliver;
+  let opens = 0;
+  const operation = new AbortController();
+  const transport = createChatGptPlanModelTransport({
+    nowSeconds: () => 100, readVerifiedCredential: () => new Promise(resolve => { deliver = resolve; }),
+    request: async () => { opens++; },
+  });
+  const result = transport(modelAccount, operation.signal);
+  const cancelled = assert.rejects(result, { message: "ChatGPT model transport cancelled" });
+  operation.abort();
+  deliver(fixtureCredential);
+  await cancelled;
+  await assert.rejects(transport(modelAccount, operation.signal), { message: "ChatGPT model transport cancelled" });
+  assert.equal(opens, 0);
+});
+
+test("SIWC model transport does not pass redirected or foreign responses back to the catalog", async () => {
+  for (const [url, redirected] of [[modelEndpoint, true], ["https://fixture.invalid/models", false]]) {
+    let closed = 0;
+    const transport = createChatGptPlanModelTransport({
+      nowSeconds: () => 100, readVerifiedCredential: async () => fixtureCredential,
+      request: async () => ({ url, redirected, ok: true, status: 200, headers: new Headers(),
+        body: new ReadableStream({ cancel() { closed++; } }) }),
+    });
+    await assert.rejects(transport(modelAccount, new AbortController().signal), {
+      message: "ChatGPT model transport unavailable",
+    });
+    assert.equal(closed, 1);
+  }
 });
