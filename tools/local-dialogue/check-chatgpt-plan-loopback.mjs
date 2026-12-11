@@ -34,6 +34,8 @@ const { parseChatGptPlanModelCatalog } = await import("../../context/language-mo
 const { buildChatGptPlanRequestBody } = await import("../../context/language-model/chatgpt-plan-request-body.ts");
 const { createChatGptPlanModelCatalogLoader } =
   await import("../../context/language-model/chatgpt-plan-model-catalog-loader.ts");
+const { createChatGptPlanCatalogSession } = await import("../../context/language-model/chatgpt-plan-catalog-session.ts");
+const { createChatGptOAuthAttempt } = await import("../../context/language-model/chatgpt-oauth-attempt.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -515,4 +517,121 @@ test("SIWC catalog will not open a stale transport after a synchronous abort lis
   await expectedCancel;
   assert.equal(opened, false);
   assert.deepEqual(await newest, [{ slug: "fixture:latest", displayName: "Latest" }]);
+});
+
+async function makePlanSessionFixture({
+  subject = "fixture-user", clientId = "fixture-client", scopes = "chatgpt.tokens.use.direct resource.invoke",
+  issuer = "https://auth.openai.com", deny = false, signature,
+} = {}) {
+  let issued = 0;
+  const attempt = createChatGptOAuthAttempt({
+    random32: () => new Uint8Array(32).fill(++issued),
+    sha256: async () => new Uint8Array(32).fill(7),
+  }, () => 10_000);
+  const started = await attempt.begin(1455, { kind: "register" });
+  const result = deny ? { error: "access_denied" } : { code: "fixture-code", client_id: clientId };
+  const callback = started.redirectUri + "?" + new URLSearchParams({ state: started.state, ...result });
+  const claims = { iss: issuer, aud: clientId, sub: subject, nonce: started.nonce, exp: 140 };
+  let opens = 0;
+  const adapters = {
+    nowSeconds: () => 100,
+    request: async () => {
+      opens++;
+      return new Response(JSON.stringify({ scope: scopes, id_token: "fixture-signed-id" }), {
+        headers: { "content-type": "application/json" },
+      });
+    },
+    verifySignature: token => {
+      assert.equal(token, "fixture-signed-id");
+      return signature ? signature(claims) : Promise.resolve(claims);
+    },
+  };
+  return { attempt, callback, adapters, get opens() { return opens; } };
+}
+
+function catalogResponse(suffix) {
+  return new Response(JSON.stringify({
+    models: [{ slug: "fixture:" + suffix, display_name: suffix, visibility: "list" }],
+  }), { headers: { "content-type": "application/json" } });
+}
+
+test("SIWC catalog session refuses missing consent, scope or verified identity before opening catalog", async () => {
+  const session = createChatGptPlanCatalogSession();
+  const controller = new AbortController();
+  const refuse = () => assert.rejects(session.loadCatalog(() => { throw new Error("must not open"); }),
+    { message: "ChatGPT plan session unavailable" });
+  await refuse();
+  const noConsent = await makePlanSessionFixture();
+  await assert.rejects(session.finishSignIn(noConsent.attempt, noConsent.callback,
+    { approved: false, signal: controller.signal }, noConsent.adapters),
+    { message: "ChatGPT plan consent unavailable" });
+  assert.equal(noConsent.opens, 0);
+  for (const fixture of [
+    await makePlanSessionFixture({ issuer: "https://fixture.invalid" }),
+    await makePlanSessionFixture({ scopes: "resource.invoke" }),
+  ]) {
+    await assert.rejects(session.finishSignIn(fixture.attempt, fixture.callback,
+      { approved: true, signal: controller.signal }, fixture.adapters));
+    assert.equal(fixture.opens, 1);
+    await refuse();
+  }
+  const denied = await makePlanSessionFixture({ deny: true });
+  assert.equal(await session.finishSignIn(denied.attempt, denied.callback,
+    { approved: true, signal: controller.signal }, denied.adapters), "denied");
+  assert.equal(denied.opens, 0);
+  await refuse();
+});
+
+test("SIWC catalog session gives only the current verified account to the transport", async () => {
+  const session = createChatGptPlanCatalogSession();
+  const firstConsent = new AbortController();
+  const secondConsent = new AbortController();
+  const first = await makePlanSessionFixture({ subject: "first" });
+  const second = await makePlanSessionFixture({ subject: "second" });
+  const signin = (f, signal) =>
+    session.finishSignIn(f.attempt, f.callback, { approved: true, signal }, f.adapters);
+  assert.equal(await signin(first, firstConsent.signal), "verified");
+  let oldSignal;
+  const old = session.loadCatalog((identity, signal) => {
+    assert.equal(identity.subject, "first");
+    oldSignal = signal;
+    return new Promise(() => {});
+  });
+  const oldRejected = assert.rejects(old, { message: "ChatGPT model catalog cancelled" });
+  void oldRejected.catch(() => undefined);
+  assert.equal(await signin(second, secondConsent.signal), "verified");
+  await oldRejected;
+  assert.equal(oldSignal.aborted, true);
+  firstConsent.abort(); // Must not close the verified replacement session.
+  assert.deepEqual(await session.loadCatalog(async identity => {
+    assert.equal(identity.subject, "second");
+    return catalogResponse(identity.subject);
+  }), [{ slug: "fixture:second", displayName: "second" }]);
+  secondConsent.abort();
+  await assert.rejects(session.loadCatalog(() => { throw new Error("must not open"); }),
+    { message: "ChatGPT plan session unavailable" });
+});
+
+test("SIWC revocation during verification cannot publish the identity later", async () => {
+  const session = createChatGptPlanCatalogSession();
+  const consent = new AbortController();
+  let deliver, markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const f = await makePlanSessionFixture({
+    signature(claims) {
+      markStarted();
+      return new Promise(resolve => { deliver = () => resolve(claims); });
+    },
+  });
+  const signIn = session.finishSignIn(f.attempt, f.callback,
+    { approved: true, signal: consent.signal }, f.adapters);
+  const rejected = assert.rejects(signIn, { message: "ChatGPT sign-in canceled" });
+  void rejected.catch(() => undefined);
+  await started;
+  consent.abort();
+  await rejected;
+  deliver();
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(session.loadCatalog(() => { throw new Error("must not open"); }),
+    { message: "ChatGPT plan session unavailable" });
 });
