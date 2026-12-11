@@ -30,6 +30,8 @@ const hooks = registerHooks({
 });
 const { exchangeChatGptPlanTextTurn } = await import("../../context/language-model/chatgpt-plan-text-turn.ts");
 const { checkExpoLocalTextContinuity } = await import("./expo-chatgpt-plan-continuity-qa.ts");
+const { parseChatGptPlanModelCatalog } = await import("../../context/language-model/chatgpt-plan-model-catalog.ts");
+const { buildChatGptPlanRequestBody } = await import("../../context/language-model/chatgpt-plan-request-body.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -388,4 +390,40 @@ test("Expo continuity does not start the second request when cancellation arrive
   } finally {
     delete globalThis[expoFixtureFetch];
   }
+});
+
+
+test("SIWC model catalog keeps only listed choices in account order and uses their slug", () => {
+  const listed = parseChatGptPlanModelCatalog({ models: [
+    { slug: "fixture:second", display_name: "Модель Б", visibility: "list", extra: "omit" },
+    { slug: "fixture:hidden", display_name: "Hidden", visibility: "hidden" },
+    { slug: "fixture:first", display_name: "Модель А", visibility: "list" },
+  ] });
+  assert.deepEqual(listed, [
+    { slug: "fixture:second", displayName: "Модель Б" },
+    { slug: "fixture:first", displayName: "Модель А" },
+  ]);
+  assert.deepEqual(parseChatGptPlanModelCatalog({ models: [{ visibility: "hidden" }] }), []);
+  const body = buildChatGptPlanRequestBody({
+    model: listed[0].slug,
+    grantedScopes: ["chatgpt.tokens.use.direct"],
+    messages: [{ role: "user", content: "fixture" }],
+    requireServerOutputCap: false,
+  });
+  assert.equal(JSON.parse(body).model, "fixture:second");
+});
+
+test("SIWC model catalog rejects malformed, ambiguous or oversized choices without fallback", () => {
+  const valid = { slug: "fixture:good", display_name: "Fixture", visibility: "list" };
+  const failed = { message: "ChatGPT model catalog unavailable" };
+  for (const value of [
+    null, { data: [valid] }, { models: [null] }, { models: [{}] },
+    { models: Array(257).fill({ visibility: "hidden" }) },
+    { models: [valid, { ...valid, display_name: "Duplicate" }] },
+    { models: [{ ...valid, slug: "not / a slug" }] },
+    { models: [{ ...valid, slug: "a".repeat(129) }] },
+    { models: [{ ...valid, display_name: "   " }] },
+    { models: [{ ...valid, display_name: "line\nfeed" }] },
+    { models: [{ ...valid, display_name: "control\u202e" }] },
+  ]) assert.throws(() => parseChatGptPlanModelCatalog(value), failed);
 });

@@ -4,6 +4,11 @@ const MAX_MESSAGES = 8;
 const MAX_CONTEXT_BYTES = 16_384;
 type PlanText = { role: "user" | "assistant"; content: string };
 
+export function isChatGptPlanModelSlug(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 &&
+    !/[^A-Za-z0-9._:-]/.test(value);
+}
+
 export function buildChatGptPlanRequestBody(args: {
   model: string;
   messages: readonly PlanText[];
@@ -16,7 +21,7 @@ export function buildChatGptPlanRequestBody(args: {
     throw new Error("ChatGPT plan scope unavailable");
   }
   if (requireServerOutputCap !== false) throw new Error("ChatGPT plan does not enforce a server output cap");
-  if (typeof model !== "string" || model.length > 128 || !model || /[^A-Za-z0-9._:-]/.test(model)) {
+  if (!isChatGptPlanModelSlug(model)) {
     throw new Error("Invalid ChatGPT plan model");
   }
   if (!Array.isArray(messages) || messages.length < 1 || messages.length > MAX_MESSAGES) {
