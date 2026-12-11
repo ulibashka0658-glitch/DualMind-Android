@@ -8,7 +8,7 @@ MARKERS = (MARKER, MARKER.decode("ascii").encode("utf-16le"))
 MAX_BUNDLE = 128 * 1024 * 1024
 
 
-def verify(apk, qa, transport=False):
+def verify(apk, qa, transport=False, button=False):
     with zipfile.ZipFile(apk) as archive:
         bundles = [info for info in archive.infolist() if info.filename == BUNDLE]
         if len(bundles) != 1 or not 1 <= bundles[0].file_size <= MAX_BUNDLE:
@@ -19,17 +19,22 @@ def verify(apk, qa, transport=False):
     staged = any(entry.encode(encoding) in bundle for encoding in ("ascii", "utf-16le"))
     if staged != transport or (transport and not qa):
         raise ValueError(f"Isolated Expo transport entry mismatch: expected={int(transport)}, present={int(staged)}")
+    button_entry = "DUALMIND_CI_EXPO_BUTTON_V1"
+    button_staged = any(button_entry.encode(encoding) in bundle for encoding in ("ascii", "utf-16le"))
+    if button_staged != button or (button and not transport):
+        raise ValueError(f"Isolated Expo button entry mismatch: expected={int(button)}, present={int(button_staged)}")
     found = any(marker in bundle for marker in MARKERS)
     if found != qa:
         raise ValueError(f"Local text fixture endpoint mismatch: QA={int(qa)}, present={int(found)}")
 
 
 def main():
-    if len(sys.argv) not in (3, 4) or any(flag not in ("0", "1") for flag in sys.argv[2:]):
-        sys.exit("Usage: verify-apk-text-qa.py APK QA_0_OR_1 [TRANSPORT_0_OR_1]")
+    if len(sys.argv) not in (3, 4, 5) or any(flag not in ("0", "1") for flag in sys.argv[2:]):
+        sys.exit("Usage: verify-apk-text-qa.py APK QA_0_OR_1 [TRANSPORT_0_OR_1 [BUTTON_0_OR_1]]")
     qa = sys.argv[2] == "1"
     try:
-        verify(sys.argv[1], qa, len(sys.argv) == 4 and sys.argv[3] == "1")
+        verify(sys.argv[1], qa, len(sys.argv) >= 4 and sys.argv[3] == "1",
+               len(sys.argv) == 5 and sys.argv[4] == "1")
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         sys.exit(str(error))
     print(f"Text fixture endpoint verified: QA={int(qa)}")

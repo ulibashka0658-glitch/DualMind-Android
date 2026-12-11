@@ -14,6 +14,8 @@ if [[ "$mode" == --text-transport ]]; then
 else
   [[ "${DUALMIND_CI_EXPO_TRANSPORT:-0}" != 1 ]] || exit 2
 fi
+button_flag="${DUALMIND_CI_EXPO_BUTTON:-0}"
+[[ "$button_flag" == 0 || ( "$button_flag" == 1 && "$mode" == --text-transport ) ]] || exit 2
 emulator_env=(env)
 emulator_args=()
 if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then

@@ -19,6 +19,7 @@ jobs:
     env:
       DUALMIND_ANDROID_QA: ${{ ((github.event_name == 'workflow_dispatch' && inputs.android_qa) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[android-qa]'))) && '1' || '0' }}
       DUALMIND_CI_EXPO_TRANSPORT: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]')) && '1' || '0' }}
+      DUALMIND_CI_EXPO_BUTTON: ${{ (github.event_name == 'push' && github.event.repository.private == false && contains(github.event.head_commit.message, '[android-qa]') && contains(github.event.head_commit.message, '[android-ci-expo-transport]') && contains(github.event.head_commit.message, '[android-ci-expo-button]')) && '1' || '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -95,7 +96,7 @@ jobs:
             badging="$("$aapt" dump badging "$apk")"
             grep -Fq "package: name='$expected' " <<< "$badging"
             bash tools/verify-android-loopback-apk.sh "$dexdump" "$apk" "$DUALMIND_ANDROID_QA"
-            python3 -B tools/verify-apk-text-qa.py "$apk" "$DUALMIND_ANDROID_QA" "$DUALMIND_CI_EXPO_TRANSPORT"
+            python3 -B tools/verify-apk-text-qa.py "$apk" "$DUALMIND_ANDROID_QA" "$DUALMIND_CI_EXPO_TRANSPORT" "$DUALMIND_CI_EXPO_BUTTON"
           done
       - uses: actions/upload-artifact@v4
         if: env.DUALMIND_CI_EXPO_TRANSPORT != '1'

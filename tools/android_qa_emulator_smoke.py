@@ -219,11 +219,18 @@ def check_emulator(*, text_turn=False, text_transport=False):
         raise RuntimeError("Refusing to run outside the isolated QA emulator")
     if text_transport != (os.getenv("DUALMIND_CI_EXPO_TRANSPORT") == "1"):
         raise RuntimeError("Expo transport mode does not match the isolated build")
+    manual_button = os.getenv("DUALMIND_CI_EXPO_BUTTON", "0")
+    if manual_button not in {"0", "1"} or (manual_button == "1" and not text_transport):
+        raise RuntimeError("Expo button mode requires the isolated transport build")
     if text_transport:
         if os.getenv("GITHUB_EVENT_NAME") != "push":
             raise RuntimeError("Isolated Expo transport requires a push build")
-        check_text_transport()
-        check_text_transport_background()
+        if manual_button == "1":
+            check_text_transport(manual_button=True)
+            check_text_transport_background(manual_button=True)
+        else:
+            check_text_transport()
+            check_text_transport_background()
     elif text_turn:
         check_text_turn(software_emulator=os.getenv("DUALMIND_QA_SOFTWARE_EMULATOR") == "1")
     else:
@@ -346,7 +353,49 @@ def transport_fixture_counts(log):
                  ("ci-ready", "request-seen", "request-refused", "completed-frame-sent"))
 
 
-def check_text_transport():
+BUTTON_TAG = "DUALMIND_CI_EXPO_BUTTON_V1"
+
+
+def button_markers(log):
+    return re.findall(rf"^[ID]/ReactNativeJS\(\s*\d+\):\s*{BUTTON_TAG} "
+                      r"(mounted|pressed)\s*$", log, re.M)
+
+
+def isolated_button_point(tree):
+    control_id = QA_CONTROL_IDS[TEXT_PROBE]
+    matches = [node for node in tree.iter("node") if node.get("package") == QA
+               and node.get("resource-id") in (control_id, f"{QA}:id/{control_id}")]
+    if len(matches) != 1:
+        return None
+    node, = matches
+    if node.get("enabled") != "true" or node.get("clickable") != "true":
+        return None
+    bounds = BOUNDS.fullmatch(node.get("bounds", ""))
+    if bounds:
+        x, y, x2, y2 = map(int, bounds.groups())
+        if x2 > x and y2 > y:
+            return ((x + x2) // 2, (y + y2) // 2)
+    return None
+
+
+def press_isolated_button(read):
+    wait_for_software_qa_window()
+    point = isolated_button_point(first_software_hierarchy())
+    if not point:
+        raise RuntimeError("Expected one enabled, clickable QA button with the exact ID")
+    pid = adb("shell", "pidof", QA, timeout=4).strip()
+    if not re.fullmatch(r"[1-9][0-9]*", pid):
+        raise RuntimeError("No QA process for the isolated button")
+    log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "ReactNativeJS:I", timeout=6)
+    if button_markers(log) != ["mounted"] or transport_markers(log):
+        raise RuntimeError("Isolated button did not mount idle in the QA process")
+    if any(line.startswith("local-text: ") for line in read().splitlines()):
+        raise RuntimeError("Local fixture was contacted before the tap")
+    input_event("tap", *map(str, point))
+    return pid
+
+
+def check_text_transport(*, manual_button=False):
     with text_fixture(ci_ready=True) as read:
         try:
             output = adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
@@ -358,6 +407,9 @@ def check_text_transport():
         print(f"Android Expo transport startup: {start}", flush=True)
         if start == "intent-error":
             raise RuntimeError("Android Activity Manager rejected the Expo smoke intent")
+        if manual_button and start != "intent-issued":
+            raise RuntimeError("Android did not confirm the isolated button launch")
+        button_pid = press_isolated_button(read) if manual_button else None
         deadline = time.monotonic() + 85
         last = []
         process_seen = False
@@ -366,6 +418,8 @@ def check_text_transport():
             try:
                 pid = adb("shell", "pidof", QA, timeout=min(remaining, 6)).strip()
                 last = []
+                if manual_button and pid != button_pid:
+                    raise RuntimeError("Isolated button process changed after the tap")
                 if re.fullmatch(r"[1-9][0-9]*", pid):
                     process_seen = True
                     log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "ReactNativeJS:I",
@@ -379,7 +433,10 @@ def check_text_transport():
                 raise RuntimeError(f"Android Expo transport did not complete: {last}")
             ready, seen, refused, frames = transport_fixture_counts(read())
             if last == ["started", "completed"] and (ready, seen, refused, frames) == (1, 1, 0, 1):
-                print("PASS: isolated Android Expo client verified the reply from the local fixture", flush=True)
+                if manual_button and button_markers(log) != ["mounted", "pressed"]:
+                    raise RuntimeError("No matching isolated button press in the QA process")
+                prefix = "after a QA button tap: " if manual_button else ""
+                print(f"PASS: {prefix}isolated Android Expo client verified the reply from the local fixture", flush=True)
                 return
             time.sleep(1)
         ready, seen, refused, frames = transport_fixture_counts(read())
@@ -389,14 +446,19 @@ def check_text_transport():
                            f"fixture refused={refused}; fixture frames={frames}")
 
 
-def check_text_transport_background():
+def check_text_transport_background(*, manual_button=False):
     # The completion phase already passed on this isolated emulator. Start a
     # fresh instance of the same installed QA app; this is never a phone path.
     adb("shell", "am", "force-stop", QA)
     with text_fixture(hold_open=True, ci_ready=True) as read:
-        adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
+        output = adb("shell", "am", "start", "-n", f"{QA}/.MainActivity")
+        if manual_button and transport_start_state(output) != "intent-issued":
+            raise RuntimeError("Android did not confirm the held isolated button launch")
+        button_pid = press_isolated_button(read) if manual_button else None
         wait_fixture_line(read, "local-text: first-chunk", 75)
         pid = adb("shell", "pidof", QA, timeout=4).strip()
+        if manual_button and pid != button_pid:
+            raise RuntimeError("Isolated button process changed before Home")
         if not re.fullmatch(r"[1-9][0-9]*", pid):
             raise RuntimeError("No QA process for the held Expo stream")
         before_home = [line for line in read().splitlines() if line.startswith("local-text: ")]
@@ -410,7 +472,10 @@ def check_text_transport_background():
         log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "ReactNativeJS:I", timeout=6)
         if transport_markers(log) != ["started", "background-cancel"]:
             raise RuntimeError("QA did not confirm AppState cancellation in the same process")
-    print("PASS: isolated Android Expo client closed a held socket on background", flush=True)
+        if manual_button and button_markers(log) != ["mounted", "pressed"]:
+            raise RuntimeError("No matching isolated button press for the held socket")
+    prefix = "after a QA button tap: " if manual_button else ""
+    print(f"PASS: {prefix}isolated Android Expo client closed a held socket on background", flush=True)
 
 
 def check_text_turn(*, software_emulator=False):

@@ -40,3 +40,21 @@ class VerifyApkTextQaTest(unittest.TestCase):
                     apk = self.make_apk(Path(work), entries)
                     with self.assertRaisesRegex(ValueError, "Expected one bounded"):
                         verify(apk, False)
+
+    def test_button_marker_must_match_only_the_manual_transport_variant(self):
+        transport = b"DUALMIND_CI_EXPO_TRANSPORT_V1"
+        with tempfile.TemporaryDirectory() as work:
+            for encoding in ("ascii", "utf-16le"):
+                with self.subTest(encoding=encoding):
+                    button = "DUALMIND_CI_EXPO_BUTTON_V1".encode(encoding)
+                    apk = self.make_apk(Path(work), [(BUNDLE, ENDPOINT + transport + button)])
+                    verify(apk, True, True, True)
+                    with self.assertRaisesRegex(ValueError, "button entry mismatch"):
+                        verify(apk, True, True)
+                    apk = self.make_apk(Path(work), [(BUNDLE, ENDPOINT + transport)])
+                    with self.assertRaisesRegex(ValueError, "button entry mismatch"):
+                        verify(apk, True, True, True)
+                    apk = self.make_apk(Path(work), [(BUNDLE, button)])
+                    for qa in (False, True):
+                        with self.assertRaisesRegex(ValueError, "button entry mismatch"):
+                            verify(apk, qa)
