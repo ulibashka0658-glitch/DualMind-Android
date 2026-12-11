@@ -6,16 +6,22 @@ import warnings
 import zipfile
 
 VERIFIER = Path(__file__).resolve().parents[1] / "verify-apk-text-qa.py"
-verify = runpy.run_path(str(VERIFIER))["verify"]
+module = runpy.run_path(str(VERIFIER))
+verify = module["verify"]
 BUNDLE = "assets/index.android.bundle"
 ENDPOINT = b"http://127.0.0.1:18766/completed"
+RSA = b"DUALMIND_CI_ANDROID_RSA_EXPO_V1"
+SLUG = b"fixture:android-rsa"
+GRANT = b"dualmind.synthetic.grant"
+DEX = b"dex\n035\x00"
+TAG = b"\x0cDualMindQaRn\x00"
 
 
 class VerifyApkTextQaTest(unittest.TestCase):
-    def make_apk(self, root, entries):
+    def make_apk(self, root, entries, *, dexes=None):
         path = root / "example.apk"
         with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for name, value in entries:
+            for name, value in entries + (dexes if dexes is not None else [("classes.dex", DEX)]):
                 archive.writestr(name, value)
         return path
 
@@ -74,14 +80,52 @@ class VerifyApkTextQaTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "continuity entry mismatch"):
                         verify(apk, True, True, True, True)
 
+
     def test_rsa_bundle_has_only_the_network_free_entry(self):
-        marker = b"DUALMIND_CI_ANDROID_RSA_EXPO_V1"
         with tempfile.TemporaryDirectory() as work:
-            apk = self.make_apk(Path(work), [(BUNDLE, marker)])
-            verify(apk, True, True, False, True, True)
-            with self.assertRaisesRegex(ValueError, "RSA entry mismatch"):
-                verify(apk, False)
-            for forbidden in (ENDPOINT, b"DUALMIND_CI_EXPO_TRANSPORT_V1"):
-                apk = self.make_apk(Path(work), [(BUNDLE, marker + forbidden)])
-                with self.assertRaisesRegex(ValueError, "mismatch"):
+            for encoding in ("ascii", "utf-16le"):
+                literals = b"\x01".join(word.decode().encode(encoding) for word in (SLUG, GRANT))
+                signed_fixture = RSA + b"\x01" + literals
+                qa_dexes = [("classes.dex", DEX), ("classes2.dex", DEX + TAG)]
+                apk = self.make_apk(Path(work), [(BUNDLE, signed_fixture)], dexes=qa_dexes)
+                verify(apk, True, True, False, True, True)
+                with self.assertRaisesRegex(ValueError, "Native React observer mismatch"):
+                    verify(apk, False)
+                for forbidden in (ENDPOINT, b"DUALMIND_CI_EXPO_TRANSPORT_V1"):
+                    apk = self.make_apk(Path(work), [(BUNDLE, signed_fixture + forbidden)], dexes=qa_dexes)
+                    with self.assertRaisesRegex(ValueError, "mismatch"):
+                        verify(apk, True, True, False, True, True)
+
+    def test_missing_and_leaked_catalog_literals_fail_independently_of_entry(self):
+        with tempfile.TemporaryDirectory() as work:
+            for literal in (SLUG, GRANT):
+                for qa in (False, True):
+                    bundle = (ENDPOINT if qa else b"normal") + literal
+                    apk = self.make_apk(Path(work), [(BUNDLE, bundle)])
+                    with self.assertRaisesRegex(ValueError, "Catalog fixture mismatch"):
+                        verify(apk, qa)
+                apk = self.make_apk(Path(work), [(BUNDLE, RSA + literal)], dexes=[("classes.dex", DEX + TAG)])
+                with self.assertRaisesRegex(ValueError, "Catalog fixture mismatch"):
                     verify(apk, True, True, False, True, True)
+
+    def test_observer_detected_across_a_read_boundary_and_only_in_dex(self):
+        with tempfile.TemporaryDirectory() as work:
+            content = DEX + b"x" * (64 * 1024 - len(DEX) - 4) + TAG
+            apk = self.make_apk(Path(work), [(BUNDLE, b"normal")],
+                                dexes=[("classes.dex", DEX), ("classes10.dex", content)])
+            with self.assertRaisesRegex(ValueError, "Native React observer mismatch"):
+                verify(apk, False)
+            apk = self.make_apk(Path(work), [(BUNDLE, b"normal"), ("assets/unrelated", TAG)],
+                                dexes=[("classes.dex", DEX + b"\x0dDualMindQaRnx\x00")])
+            verify(apk, False)
+            apk = self.make_apk(Path(work), [(BUNDLE, RSA + SLUG + GRANT)])
+            with self.assertRaisesRegex(ValueError, "Native React observer mismatch"):
+                verify(apk, True, True, False, True, True)
+
+    def test_ambiguous_or_missing_dex_rejected(self):
+        with tempfile.TemporaryDirectory() as work, warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            for dexes in ([], [("classes.dex", DEX), ("classes.dex", DEX)], [("classes.dex", b"")]):
+                apk = self.make_apk(Path(work), [(BUNDLE, b"normal")], dexes=dexes)
+                with self.assertRaisesRegex(ValueError, "Expected distinct bounded"):
+                    verify(apk, False)

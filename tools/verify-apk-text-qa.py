@@ -1,4 +1,5 @@
-"""Check that the Android-only text fixture endpoint is isolated in the APK bundle."""
+"""Check that Android QA fixture code and synthetic data stay out of other APK profiles."""
+import re
 import sys
 import zipfile
 
@@ -6,6 +7,35 @@ BUNDLE = "assets/index.android.bundle"
 MARKER = b"http://127.0.0.1:18766/completed"
 MARKERS = (MARKER, MARKER.decode("ascii").encode("utf-16le"))
 MAX_BUNDLE = 128 * 1024 * 1024
+MAX_DEX = 64 * 1024 * 1024
+CATALOG_LITERALS = ("fixture:android-rsa", "dualmind.synthetic.grant")
+OBSERVER_TAG = b"DualMindQaRn"
+# An ASCII DEX string_data_item starts with the ULEB128 UTF-16 length and
+# ends with a zero byte. The chosen tag is short enough for a single length byte.
+OBSERVER = bytes([len(OBSERVER_TAG)]) + OBSERVER_TAG + b"\x00"
+
+
+def verify_native_observer(archive, expected):
+    dexes = [info for info in archive.infolist()
+             if re.fullmatch(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex", info.filename)]
+    names = {info.filename for info in dexes}
+    if ("classes.dex" not in names or len(names) != len(dexes) or len(names) > 32 or
+            any(not 1 <= info.file_size <= MAX_DEX for info in dexes)):
+        raise ValueError("Expected distinct bounded Android DEX files")
+    found = False
+    for info in dexes:
+        with archive.open(info) as file:
+            overlap = b""
+            while chunk := file.read(64 * 1024):
+                window = overlap + chunk
+                if OBSERVER in window:
+                    found = True
+                    break
+                overlap = window[-(len(OBSERVER) - 1):]
+        if found:
+            break
+    if found != expected:
+        raise ValueError(f"Native React observer mismatch: expected={int(expected)}, present={int(found)}")
 
 
 def verify(apk, qa, transport=False, button=False, continuity=False, rsa_expo=False):
@@ -15,6 +45,7 @@ def verify(apk, qa, transport=False, button=False, continuity=False, rsa_expo=Fa
             raise ValueError("Expected one bounded Android JavaScript bundle")
         # Metro stores this ASCII literal in the string table of Hermes bytecode.
         bundle = archive.read(bundles[0])
+        verify_native_observer(archive, rsa_expo)
     entry = "DUALMIND_CI_EXPO_TRANSPORT_V1"
     staged = any(entry.encode(encoding) in bundle for encoding in ("ascii", "utf-16le"))
     if staged != (transport and not rsa_expo) or (transport and not qa):
@@ -31,6 +62,10 @@ def verify(apk, qa, transport=False, button=False, continuity=False, rsa_expo=Fa
     rsa_staged = any(rsa_entry.encode(encoding) in bundle for encoding in ("ascii", "utf-16le"))
     if rsa_staged != rsa_expo or (rsa_expo and (not continuity or button or not transport or not qa)):
         raise ValueError(f"Isolated Expo RSA entry mismatch: expected={int(rsa_expo)}, present={int(rsa_staged)}")
+    for index, literal in enumerate(CATALOG_LITERALS, start=1):
+        staged_literal = any(literal.encode(encoding) in bundle for encoding in ("ascii", "utf-16le"))
+        if staged_literal != rsa_expo:
+            raise ValueError(f"Catalog fixture mismatch: marker={index}, expected={int(rsa_expo)}, present={int(staged_literal)}")
     found = any(marker in bundle for marker in MARKERS)
     if found != (qa and not rsa_expo):
         raise ValueError(f"Local text fixture endpoint mismatch: QA={int(qa)}, present={int(found)}")
@@ -46,7 +81,7 @@ def main():
                len(sys.argv) == 7 and sys.argv[6] == "1")
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         sys.exit(str(error))
-    print(f"Text fixture endpoint verified: QA={int(qa)}")
+    print(f"APK fixture isolation verified: QA={int(qa)}, RSA Expo={int(len(sys.argv) == 7 and sys.argv[6] == '1')}")
 
 
 if __name__ == "__main__":
