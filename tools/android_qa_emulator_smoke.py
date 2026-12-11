@@ -225,9 +225,13 @@ def check_android_rsa_runtime():
     print("PASS: Android ART verified the signed RSA fixture and rejected changed data without Expo", flush=True)
 
 
+EXPO_RSA_PHASES = ["entry", "registered", "render", "effect", "dispatch", "guarded", "bridge-loaded", "verified"]
+
+
 def expo_rsa_phases(log, pid):
     prefix = rf"^[ID]/ReactNativeJS\(\s*{re.escape(pid)}\):[ \t]*DUALMIND_CI_ANDROID_RSA_EXPO_V1 "
-    return re.findall(prefix + r"(entry|mounted|guarded|verified|refused|failed)[ \t]*$", log, re.M)
+    labels = "|".join(EXPO_RSA_PHASES + ["refused", "failed"])
+    return re.findall(prefix + rf"({labels})[ \t]*$", log, re.M)
 
 
 def expo_rsa_activity_state(pid):
@@ -273,7 +277,7 @@ def check_expo_rsa_runtime():
     state = transport_start_state(start)
     if state != "intent-issued":
         raise RuntimeError(f"Isolated Expo RSA launch not confirmed: {state}")
-    expected = ["entry", "mounted", "guarded", "verified"]
+    expected = EXPO_RSA_PHASES
     deadline = time.monotonic() + 85
     phases = []
     last_pid = None

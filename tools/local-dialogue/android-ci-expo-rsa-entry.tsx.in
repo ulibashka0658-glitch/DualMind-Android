@@ -1,42 +1,43 @@
 import { registerRootComponent } from "expo";
 import { useEffect } from "react";
 import { Platform, Text } from "react-native";
+import { createLocalRsaDispatch } from "./tools/local-dialogue/expo-rsa-qa-dispatch";
 
 const trace = "DUALMIND_CI_ANDROID_RSA_EXPO_V1";
-console.info(trace + " entry");
-let launched = false;
+const phases = new Set<string>();
+function mark(phase: string) {
+  if (phases.has(phase)) return;
+  phases.add(phase);
+  console.info(trace + " " + phase);
+}
+mark("entry");
 
 async function verifyFixture(signal: AbortSignal) {
   const { applicationId } = await import("expo-application");
   const { isDevice } = await import("expo-device");
   if (signal.aborted) return;
   if (Platform.OS !== "android" || isDevice !== false || applicationId !== "com.danemadsen.maid.qa") {
-    console.info(trace + " refused");
+    mark("refused");
     return;
   }
-  console.info(trace + " guarded");
+  mark("guarded");
   const { checkExpoLocalRsaFixture } = await import("./tools/local-dialogue/expo-chatgpt-plan-rsa-qa");
+  if (signal.aborted) return;
+  mark("bridge-loaded");
   await checkExpoLocalRsaFixture(signal);
-  if (!signal.aborted) console.info(trace + " verified");
+  if (!signal.aborted) mark("verified");
 }
 
+const startFixture = createLocalRsaDispatch(verifyFixture, mark);
+
 function RsaHarness() {
+  mark("render");
   useEffect(() => {
-    const controller = new AbortController();
-    const dispatch = setTimeout(() => {
-      if (launched || controller.signal.aborted) return;
-      launched = true;
-      console.info(trace + " mounted");
-      void verifyFixture(controller.signal).catch(() => {
-        if (!controller.signal.aborted) console.info(trace + " failed");
-      });
-    }, 0);
-    return () => {
-      clearTimeout(dispatch);
-      controller.abort();
-    };
+    mark("effect");
+    return startFixture();
   }, []);
   return <Text>DualMind CI RSA fixture</Text>;
 }
 
 registerRootComponent(RsaHarness);
+mark("registered");

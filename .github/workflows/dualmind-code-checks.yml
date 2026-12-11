@@ -41,7 +41,7 @@ jobs:
       - name: Check provider cancellation over local HTTP
         run: node tools/local-dialogue/test_provider_loopback_stop.cjs
       - name: Check completed ChatGPT text over local HTTP
-        run: node --experimental-strip-types --test tools/local-dialogue/check-chatgpt-plan-loopback.mjs
+        run: node --experimental-strip-types --test tools/local-dialogue/check-chatgpt-plan-loopback.mjs tools/local-dialogue/check-expo-rsa-qa-dispatch.mjs
       - name: Run unit tests
         if: success() || failure()
         run: yarn test
