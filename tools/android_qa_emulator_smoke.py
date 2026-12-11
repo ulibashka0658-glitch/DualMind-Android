@@ -256,6 +256,38 @@ def expo_rsa_activity_state(pid):
     }["wm_on_create_called" in events, "wm_on_resume_called" in events]
 
 
+NATIVE_RSA_PHASES = ["listener-installed", "bundle-start", "bundle-end"]
+
+
+def native_rsa_markers(log, pid):
+    prefix = rf"^I/DualMindQaRn\s*\(\s*{re.escape(pid)}\s*\):[ \t]*"
+    names = "|".join(NATIVE_RSA_PHASES)
+    return re.findall(prefix + rf"({names})[ \t]*$", log, re.M)[-12:]
+
+
+class ExpoRsaStartBudget:
+    """Give late, new startup milestones bounded time on the software runner."""
+
+    def __init__(self, start, software):
+        self.start = start
+        self.deadline = start + 85
+        self.hard_deadline = start + (145 if software else 85)
+        self.seen = set()
+
+    def observe(self, now, native, js):
+        for phases, expected, label in ((native, NATIVE_RSA_PHASES, "native"), (js, EXPO_RSA_PHASES, "JS")):
+            if phases != expected[:len(phases)]:
+                continue
+            for phase in phases:
+                marker = (label, phase)
+                if marker in self.seen:
+                    continue
+                self.seen.add(marker)
+                print(f"Expo RSA t+{now - self.start:.1f}s {label}: {phase}", flush=True)
+                if phase != "listener-installed":
+                    self.deadline = max(self.deadline, min(self.hard_deadline, now + 35))
+
+
 def expo_rsa_bundle_phases(pid):
     if not pid:
         return "no-qa-process"
@@ -263,8 +295,7 @@ def expo_rsa_bundle_phases(pid):
         log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "DualMindQaRn:I", timeout=5)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return "bundle-log-unavailable"
-    prefix = rf"^I/DualMindQaRn\s*\(\s*{re.escape(pid)}\s*\):[ \t]*"
-    return re.findall(prefix + r"(listener-installed|bundle-start|bundle-end)[ \t]*$", log, re.M)[-12:]
+    return native_rsa_markers(log, pid)
 
 
 def log_expo_rsa_startup(pid):
@@ -279,19 +310,20 @@ def check_expo_rsa_runtime():
     if state != "intent-issued":
         raise RuntimeError(f"Isolated Expo RSA launch not confirmed: {state}")
     expected = EXPO_RSA_PHASES
-    deadline = time.monotonic() + 85
+    budget = ExpoRsaStartBudget(time.monotonic(), os.getenv("DUALMIND_QA_SOFTWARE_EMULATOR") == "1")
     phases = []
     last_pid = None
-    while (remaining := deadline - time.monotonic()) > 0:
+    while (remaining := budget.deadline - time.monotonic()) > 0:
         try:
             pid = adb("shell", "pidof", QA, timeout=min(remaining, 6)).strip()
             if re.fullmatch(r"[1-9][0-9]*", pid):
                 if last_pid != pid:
                     phases = []
                     last_pid = pid
-                log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "ReactNativeJS:I",
-                          timeout=min(6, max(0.1, deadline - time.monotonic())))
+                log = adb("logcat", "-d", "--pid", pid, "-v", "brief", "-s", "ReactNativeJS:I", "DualMindQaRn:I",
+                          timeout=min(6, max(0.1, budget.deadline - time.monotonic())))
                 phases = expo_rsa_phases(log, pid)
+                budget.observe(time.monotonic(), native_rsa_markers(log, pid), phases)
                 if phases == expected:
                     log_expo_rsa_startup(pid)
                     print("PASS: isolated Expo RSA and two authorized offline turns preserved synthetic context", flush=True)

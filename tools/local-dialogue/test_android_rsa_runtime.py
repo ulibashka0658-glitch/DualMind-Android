@@ -91,7 +91,7 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
         lifecycle = f"I/wm_on_create_called(  42): [19,{smoke.QA}.MainActivity,performCreate,53]"
         with patch.object(smoke, "adb", side_effect=[
                 "Starting: Intent {}\n", "42", "", "I/DualMindQaRn(42): bundle-start\n", lifecycle, ""]), patch.object(
-                smoke.time, "monotonic", side_effect=[100, 101, 102, 186]), patch.object(smoke.time, "sleep"):
+                smoke.time, "monotonic", side_effect=[100, 101, 102, 103, 186]), patch.object(smoke.time, "sleep"):
             with self.assertRaisesRegex(RuntimeError, r"phases=\[\], activity=activity-created, crash=no-qa-crash-marker"):
                 smoke.check_expo_rsa_runtime()
 
@@ -107,3 +107,28 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
             self.assertEqual(smoke.expo_rsa_bundle_phases("42"), ["listener-installed", "bundle-start"])
         with patch.object(smoke, "adb", side_effect=subprocess.TimeoutExpired("logcat", 5)):
             self.assertEqual(smoke.expo_rsa_bundle_phases("42"), "bundle-log-unavailable")
+
+    def test_only_new_valid_progress_extends_software_startup_under_hard_cap(self):
+        with redirect_stdout(io.StringIO()) as events:
+            budget = smoke.ExpoRsaStartBudget(start=0, software=True)
+            self.assertEqual(budget.deadline, 85)
+            budget.observe(60, ["listener-installed"], [])
+            self.assertEqual(budget.deadline, 85)
+            budget.observe(77, ["bundle-start"], [])
+            self.assertEqual(budget.deadline, 85)  # Not an ordered prefix.
+            budget.observe(80, ["listener-installed", "bundle-start"], [])
+            self.assertEqual(budget.deadline, 115)
+            budget.observe(114, ["listener-installed", "bundle-start"], ["registered"])
+            self.assertEqual(budget.deadline, 115)  # Duplicate native marker and invalid JS prefix.
+            budget.observe(114, smoke.NATIVE_RSA_PHASES, ["entry"])
+            self.assertEqual(budget.deadline, 145)
+            budget.observe(143, smoke.NATIVE_RSA_PHASES, smoke.EXPO_RSA_PHASES[:4])
+            self.assertEqual(budget.deadline, 145)
+        self.assertIn("t+80.0s native: bundle-start", events.getvalue())
+        self.assertEqual(events.getvalue().count("native: bundle-start"), 1)
+
+    def test_fast_emulator_keeps_existing_deadline(self):
+        with redirect_stdout(io.StringIO()):
+            budget = smoke.ExpoRsaStartBudget(start=10, software=False)
+            budget.observe(92, smoke.NATIVE_RSA_PHASES, ["entry"])
+        self.assertEqual(budget.deadline, 95)

@@ -136,7 +136,9 @@ fi
 # keyguard preparation as the other UI/Expo probes on this temporary AVD.
 adb -s "$serial" shell input keyevent 82
 if [[ "$rsa_expo_flag" == 1 ]]; then
-  python -B tools/android_qa_emulator_smoke.py "$mode"
+  software_emulator=0
+  if [[ "$acceleration" == off ]]; then software_emulator=1; fi
+  DUALMIND_QA_SOFTWARE_EMULATOR="$software_emulator" python -B tools/android_qa_emulator_smoke.py "$mode"
   exit
 fi
 adb -s "$serial" reverse tcp:18766 tcp:18766
