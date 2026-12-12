@@ -742,8 +742,8 @@ function grantSignIn(session, fixture, consent = new AbortController().signal) {
     fixture.adapters, undefined, { capturePlanAccess: true });
 }
 
-function grantResponse() {
-  const local = catalogResponse("grant");
+function grantResponse(suffix = "grant") {
+  const local = catalogResponse(suffix);
   return { ok: local.ok, status: local.status, headers: local.headers, body: local.body,
     url: modelEndpoint, redirected: false };
 }
@@ -966,10 +966,10 @@ test("SIWC ID token verifier never returns claims after JWKS cancellation or dur
   await assert.rejects(delayed(token, cryptoAbort.signal), /identity check cancelled/);
 });
 
-async function signedGrantFixture(patch = {}, request) {
+async function signedGrantFixture(patch = {}, request, { subject, accessToken = grantFields.access_token } = {}) {
   const { jwk, sign } = await signingFixture();
-  const tokenFields = { ...grantFields };
-  const flow = await makePlanSessionFixture({ tokenUrl: tokenEndpoint, tokenFields });
+  const tokenFields = { ...grantFields, access_token: accessToken };
+  const flow = await makePlanSessionFixture({ subject, tokenUrl: tokenEndpoint, tokenFields });
   tokenFields.id_token = await sign({ ...flow.claims, ...patch });
   const { nowSeconds, request: exchange } = flow.adapters;
   return { ...flow, adapters: { nowSeconds, request: exchange,
@@ -1150,6 +1150,74 @@ test("revoking a text grant while waiting for headers aborts transport and disca
   assert.equal(discarded, 1);
   assert.equal(opens, 1);
 });
+
+test("a pre-cancelled catalog refresh preserves an active authorized text request", { timeout: 2000 }, async () => {
+  const session = createChatGptPlanCatalogSession();
+  await grantSignIn(session, await signedGrantFixture());
+  await session.loadAuthorizedCatalog(async () => grantResponse());
+  let entered, finish;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const result = session.exchangeAuthorizedText(authorizedTurn, (_url, init) => new Promise(resolve => {
+    finish = resolve;
+    entered(init.signal);
+  }), new AbortController().signal);
+  const completed = result.then(value => ({ value }), error => ({ error }));
+  const transport = await waiting;
+  await assert.rejects(session.loadAuthorizedCatalog(async () => {
+    assert.fail("cancelled refresh attempted to open a catalog");
+  }, AbortSignal.abort()), /catalog cancelled/);
+  finish(offlineTextResponse("исходный запрос"));
+  assert.equal(transport.aborted, false);
+  assert.deepEqual(await completed, { value: "исходный запрос" });
+  assert.equal(await session.exchangeAuthorizedText(authorizedTurn, async () => offlineTextResponse("следующий"),
+    new AbortController().signal), "следующий");
+  session.revoke();
+});
+
+test("replacing a signed account discards the old pending text and only uses the new catalog",
+  { timeout: 2000 }, async () => {
+    const session = createChatGptPlanCatalogSession();
+    const previousConsent = new AbortController();
+    const nextConsent = new AbortController();
+    const caller = new AbortController();
+    await grantSignIn(session, await signedGrantFixture(), previousConsent.signal);
+    await session.loadAuthorizedCatalog(async () => grantResponse());
+    const next = await signedGrantFixture({}, undefined, {
+      subject: "synthetic-second-account", accessToken: "fixture.next",
+    });
+    let entered, finish, discarded = 0;
+    const pending = new Promise(resolve => { entered = resolve; });
+    const text = session.exchangeAuthorizedText(authorizedTurn, (_url, init) => new Promise(resolve => {
+      assert.equal(init.headers.Authorization, "Bearer fixture.grant");
+      finish = resolve;
+      entered(init.signal);
+    }), caller.signal);
+    const canceled = assert.rejects(text, /text request cancelled/);
+    const outgoing = await pending;
+    assert.equal(await grantSignIn(session, next, nextConsent.signal), "verified");
+    await canceled;
+    assert.equal(outgoing.aborted, true);
+    assert.equal(caller.signal.aborted, false);
+    await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, async () => assert.fail("old model sent"),
+      caller.signal), /authorization unavailable/);
+    await session.loadAuthorizedCatalog(async (_url, init) => {
+      assert.equal(init.headers.Authorization, "Bearer fixture.next");
+      return grantResponse("next");
+    });
+    previousConsent.abort();
+    finish({ ...offlineTextResponse("старый ответ"), body: new ReadableStream({ cancel() { discarded++; } }) });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(discarded, 1);
+    await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, async () => assert.fail("old model sent"),
+      caller.signal), /authorization unavailable/);
+    assert.equal(await session.exchangeAuthorizedText({ ...authorizedTurn, model: "fixture:next" }, async (_url, init) => {
+      assert.equal(init.headers.Authorization, "Bearer fixture.next");
+      assert.equal(JSON.parse(init.body).model, "fixture:next");
+      return offlineTextResponse("ответ нового сеанса");
+    }, caller.signal), "ответ нового сеанса");
+    assert.equal(nextConsent.signal.aborted, false);
+    session.revoke();
+  });
 
 test("refresh, expiry or redirect cannot return a stale text reply", async () => {
   const session = createChatGptPlanCatalogSession();

@@ -135,6 +135,9 @@ export function createChatGptPlanCatalogSession() {
     },
     loadCatalog,
     async loadAuthorizedCatalog(request: ModelRequest, signal?: AbortSignal) {
+      // A caller that is already cancelled must not withdraw the current
+      // account's catalog or cancel its in-flight text operation.
+      if (signal?.aborted) throw new Error("ChatGPT model catalog cancelled");
       const session = current;
       const grant = session?.access;
       if (!session || !grant || !session.nowSeconds) throw new Error("ChatGPT plan access unavailable");
