@@ -148,6 +148,10 @@ if [[ "$rsa_expo_flag" == 1 ]]; then
   exit
 fi
 if [[ "$mode" == --field-qa ]]; then
+  # Only the verified disposable AVD is connected here; do not rely on MENU
+  # waking the display before starting the real React Native Activity.
+  adb -s "$serial" shell input keyevent KEYCODE_WAKEUP
+  adb -s "$serial" shell wm dismiss-keyguard
   software_emulator=0
   if [[ "$acceleration" == off ]]; then software_emulator=1; fi
   DUALMIND_QA_SOFTWARE_EMULATOR="$software_emulator" python -B tools/android_qa_emulator_smoke.py "$mode"

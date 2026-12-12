@@ -674,6 +674,30 @@ def field_result(tree):
     return "pending"
 
 
+def field_startup_diagnostics():
+    # Report classifications only. Do not copy raw logcat, window or power output.
+    pid = ""
+    process = "process-unavailable"
+    try:
+        candidate = adb("shell", "pidof", QA, timeout=5).strip()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        if isinstance(error, subprocess.CalledProcessError) and error.returncode == 1:
+            process = "process-absent"
+    else:
+        if re.fullmatch(r"[1-9][0-9]*", candidate):
+            pid, process = candidate, "process-present"
+        elif not candidate:
+            process = "process-absent"
+    try:
+        power = adb("shell", "dumpsys", "power", timeout=5)
+        match = re.search(r"^\s*mWakefulness=(Awake|Asleep|Dozing|Dreaming)\s*$", power, re.M)
+        display = match.group(1).lower() if match else "unknown"
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        display = "unavailable"
+    return (f"display={display}; qa={process}; activity={expo_rsa_activity_state(pid) if pid else 'unknown'}; "
+            f"crash={transport_crash_state()}")
+
+
 def check_field_qa(*, software_emulator):
     # This profile runs the real diagnostics screen, not an auto-run Expo root.
     adb("shell", "cmd", "connectivity", "airplane-mode", "enable", timeout=10)
@@ -682,14 +706,19 @@ def check_field_qa(*, software_emulator):
             or adb("shell", "settings", "get", "global", "wifi_on", timeout=5).strip() != "0"):
         raise RuntimeError("Field QA emulator did not enter airplane mode with Wi-Fi off")
     outcome = transport_start_state(adb("shell", "am", "start", "-a", "android.intent.action.VIEW",
-                                        "-d", "dualmind-qa://settings", "-p", QA, timeout=30))
+                                        "-d", "dualmind-qa://settings", "-n", f"{QA}/.MainActivity", timeout=30))
     if outcome != "intent-issued":
         raise RuntimeError("Android did not accept the field QA settings launch")
-    if software_emulator:
-        toggle = find(DIAGNOSTICS, software_cold_start=True, startup_timeout=120)
-    else:
-        wait_for_software_qa_window(timeout=45)
-        toggle = find(DIAGNOSTICS)
+    print("Field QA settings intent issued for MainActivity", flush=True)
+    try:
+        if software_emulator:
+            toggle = find(DIAGNOSTICS, software_cold_start=True, startup_timeout=120)
+        else:
+            wait_for_software_qa_window(timeout=45)
+            toggle = find(DIAGNOSTICS)
+    except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        print(f"Field QA startup: {field_startup_diagnostics()}", flush=True)
+        raise
     input_event("tap", *map(str, toggle))
     find(FIELD_PROBE)
     before = hierarchy()
