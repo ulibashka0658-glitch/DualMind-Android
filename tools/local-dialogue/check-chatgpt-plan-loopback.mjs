@@ -1309,6 +1309,81 @@ test("a grant that expires while reading the catalog is not reused after clock r
   session.revoke();
 });
 
+test("catalog grant expiry cancels before headers and discards a late body", { timeout: 2000 }, async () => {
+  let now = 100;
+  const session = createChatGptPlanCatalogSession();
+  const caller = new AbortController();
+  const flow = await makePlanSessionFixture({
+    tokenUrl: tokenEndpoint, tokenFields: grantFields, nowSeconds: () => now,
+  });
+  await grantSignIn(session, flow);
+  now = 119.95;
+  let opens = 0, discarded = 0, complete, inner;
+  const result = session.loadAuthorizedCatalog((_url, init) => new Promise(resolve => {
+    opens++;
+    inner = init.signal;
+    now = 119;
+    complete = resolve;
+  }), caller.signal);
+  let stopTest;
+  try {
+    await Promise.race([
+      assert.rejects(result, /catalog cancelled/),
+      new Promise((_, reject) => { stopTest = setTimeout(() => reject(new Error("grant deadline missed")), 550); }),
+    ]);
+    assert.equal(inner.aborted, true);
+    assert.equal(caller.signal.aborted, false);
+    complete({ ...grantResponse(), body: new ReadableStream({ cancel() { discarded++; } }) });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(discarded, 1);
+    await assert.rejects(session.loadAuthorizedCatalog(async () => {
+      opens++;
+      return grantResponse();
+    }), /plan access unavailable/);
+    assert.equal(opens, 1);
+  } finally {
+    clearTimeout(stopTest);
+    caller.abort();
+    session.revoke();
+  }
+});
+
+test("catalog grant expiry releases a held JSON reader and never publishes partial models", { timeout: 2000 }, async () => {
+  let now = 100;
+  const session = createChatGptPlanCatalogSession();
+  const caller = new AbortController();
+  const flow = await makePlanSessionFixture({
+    tokenUrl: tokenEndpoint, tokenFields: grantFields, nowSeconds: () => now,
+  });
+  await grantSignIn(session, flow);
+  now = 119.95;
+  let pulls = 0, discarded = 0;
+  const body = new ReadableStream({
+    pull(controller) {
+      if (++pulls === 1) controller.enqueue(new TextEncoder().encode('{"models":['));
+    },
+    cancel() { discarded++; },
+  });
+  let stopTest;
+  try {
+    await Promise.race([
+      assert.rejects(session.loadAuthorizedCatalog(async () => ({ ...grantResponse(), body }), caller.signal),
+        /catalog cancelled/),
+      new Promise((_, reject) => { stopTest = setTimeout(() => reject(new Error("grant deadline missed")), 550); }),
+    ]);
+    assert.ok(pulls >= 2, "catalog never read the partial JSON");
+    assert.equal(discarded, 1);
+    assert.equal(body.locked, false);
+    assert.equal(caller.signal.aborted, false);
+    await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, async () => assert.fail("expired catalog"),
+      new AbortController().signal), /authorization unavailable/);
+  } finally {
+    clearTimeout(stopTest);
+    caller.abort();
+    session.revoke();
+  }
+});
+
 test("the pending text grant deadline discards credentials before abort listeners run", { timeout: 2000 }, async () => {
   let now = 100;
   const session = createChatGptPlanCatalogSession();

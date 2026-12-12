@@ -3,7 +3,7 @@ import { parseChatGptPlanModelCatalog, type ChatGptPlanModel } from "./chatgpt-p
 import { requireChatGptPlanTextRuntime } from "./chatgpt-plan-text-runtime";
 
 type CatalogTransport = (signal: AbortSignal) => Promise<BoundedStreamResponse>;
-const LOAD_TIMEOUT_MS = 15_000;
+export const CHATGPT_PLAN_CATALOG_TIMEOUT_MS = 15_000;
 const LIMIT_BYTES = 64 * 1024;
 
 /** Lifetime owned by the account picker. No endpoint, credentials, cache or retries. */
@@ -31,7 +31,7 @@ export function createChatGptPlanModelCatalogLoader() {
         if (stale()) throw new Error();
         requireChatGptPlanTextRuntime();
         const bytes = await readBoundedResponseStream(open, {
-          timeoutMs: LOAD_TIMEOUT_MS, wireLimit: LIMIT_BYTES,
+          timeoutMs: CHATGPT_PLAN_CATALOG_TIMEOUT_MS, wireLimit: LIMIT_BYTES,
           signal: request.signal, expectedContentType: "application/json",
         });
         if (stale()) throw new Error();

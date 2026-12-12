@@ -1,6 +1,6 @@
 import { createChatGptIdSignatureVerifier } from "./chatgpt-id-signature";
 import { finishChatGptPlanIdentity } from "./chatgpt-oauth-finish";
-import { createChatGptPlanModelCatalogLoader } from "./chatgpt-plan-model-catalog-loader";
+import { CHATGPT_PLAN_CATALOG_TIMEOUT_MS, createChatGptPlanModelCatalogLoader } from "./chatgpt-plan-model-catalog-loader";
 import { exchangeChatGptPlanTextTurn } from "./chatgpt-plan-text-turn";
 
 import { createChatGptPlanModelTransport } from "./chatgpt-plan-model-transport";
@@ -160,15 +160,37 @@ export function createChatGptPlanCatalogSession() {
           return { identity, ...grant };
         },
       });
-      const models = await loadCatalog(transport, signal);
-      const now = nowSeconds();
-      observeExpiry(session, grant, now);
-      if (current !== session || session.consent.aborted || signal?.aborted || version !== session.catalogVersion ||
-          session.access !== grant || !Number.isFinite(now) || now < 0 || now >= grant.expiresAtSeconds) {
-        throw new Error("ChatGPT model catalog cancelled");
+      const checkCurrent = () => {
+        const now = nowSeconds();
+        observeExpiry(session, grant, now);
+        if (current !== session || session.consent.aborted || signal?.aborted || version !== session.catalogVersion ||
+            session.access !== grant || !Number.isFinite(now) || now < 0 || now >= grant.expiresAtSeconds) {
+          throw new Error("ChatGPT model catalog cancelled");
+        }
+        return now;
+      };
+      const budget = (grant.expiresAtSeconds - checkCurrent()) * 1_000;
+      const operation = new AbortController();
+      const abort = () => operation.abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      // The loader already enforces a response timeout. A sooner grant expiry
+      // must also stop the wait, even if the request adapter ignores abort.
+      const timer = budget <= CHATGPT_PLAN_CATALOG_TIMEOUT_MS
+        ? setTimeout(() => {
+            discardAccess(session, grant);
+            abort();
+          }, Math.max(1, Math.ceil(budget)))
+        : undefined;
+      try {
+        const models = await loadCatalog(transport, operation.signal);
+        checkCurrent();
+        if (operation.signal.aborted) throw new Error("ChatGPT model catalog cancelled");
+        session.allowedModels = new Set(models.map(model => model.slug));
+        return models;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
       }
-      session.allowedModels = new Set(models.map(model => model.slug));
-      return models;
     },
     /**
      * One turn in the currently verified session. The caller must inject I/O
