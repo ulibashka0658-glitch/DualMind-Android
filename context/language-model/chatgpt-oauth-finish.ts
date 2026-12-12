@@ -47,26 +47,32 @@ function awaitAbortable<T>(signal: AbortSignal, work: () => Promise<T>, discard?
   });
 }
 
+function discardBody(body: { cancel(): Promise<void> } | null) {
+  try {
+    if (body) void body.cancel().catch(() => undefined);
+  } catch {
+    // Cleanup must not surface native adapter details.
+  }
+}
+
 async function parseTokenResponse(
   response: Response, signal: AbortSignal, grant?: { expectedUrl: string; startedAt: number },
 ): Promise<{ idToken: string; access?: PlanAccess }> {
   if (!response.ok || response.redirected || (grant && response.url !== grant.expectedUrl) ||
       response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json" ||
       !response.body || signal.aborted) {
-    if (response.body) void response.body.cancel().catch(() => undefined);
+    discardBody(response.body);
     throw new Error("ChatGPT code exchange did not return usable JSON");
   }
   const reader = response.body.getReader();
-  const onAbort = () => { void reader.cancel().catch(() => undefined); };
-  signal.addEventListener("abort", onAbort, { once: true });
   let body = "";
   let size = 0;
   let finished = false;
   try {
     const decoder = new TextDecoder("utf-8", { fatal: true });
     for (;;) {
-      checkActive(signal);
-      const part = await reader.read();
+      // Stop awaiting a reader even if its native cancel does not settle it.
+      const part = await awaitAbortable(signal, () => reader.read());
       checkActive(signal);
       if (part.done) { finished = true; break; }
       size += part.value.byteLength;
@@ -105,9 +111,8 @@ async function parseTokenResponse(
     // Do not surface response bodies, credentials, or remote errors.
     throw new Error("ChatGPT code exchange could not be verified");
   } finally {
-    signal.removeEventListener("abort", onAbort);
-    if (!finished) void reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    if (!finished) discardBody(reader);
+    try { reader.releaseLock(); } catch { /* Do not mask the exchange result. */ }
   }
 }
 
@@ -152,7 +157,7 @@ export async function finishChatGptPlanIdentity(
         let response: Response;
         try {
           response = await awaitAbortable(signal, () => deps.request(url, init),
-            late => { if (late.body) void late.body.cancel().catch(() => undefined); });
+            late => discardBody(late.body));
         } catch {
           active();
           throw new Error("ChatGPT code exchange unavailable");

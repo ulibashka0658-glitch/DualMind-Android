@@ -807,6 +807,83 @@ for (const cancellation of ["owner signal", "bound cancel", "new raw attempt"]) 
   });
 }
 
+for (const stage of ["stalled token body", "stalled identity verification"]) {
+  test("bound owner abort releases " + stage + " after headers", { timeout: 2000 }, async () => {
+    let calls = 0, closed = 0, canceled = 0, released = 0;
+    const owner = new AbortController();
+    const consent = new AbortController();
+    const session = createChatGptPlanCatalogSession();
+    const attempt = await prepareBoundChatGptPlanAttempt({
+      listener: { address: "127.0.0.1", port: 43210, close: () => { closed++; } },
+      client: { kind: "register" },
+      hostId: "urn:uuid:12345678-1234-4222-8333-123456789abc",
+      signal: owner.signal,
+      crypto: { random32: () => new Uint8Array(32).fill(++calls),
+        sha256: async () => new Uint8Array(32).fill(7) },
+      now: () => 10_000,
+    });
+    const params = new URL(attempt.authorizationUrl).searchParams;
+    const callback = params.get("redirect_uri") + "?" + new URLSearchParams({
+      state: params.get("state"), code: "synthetic-code", client_id: "fixture-client",
+    });
+    let notify, complete, watchdog, transport;
+    const registered = new Promise(resolve => { notify = resolve; });
+    const value = { scope: "chatgpt.tokens.use.direct resource.invoke", id_token: "mock-signed-id" };
+    const pending = new Promise(resolve => { complete = resolve; });
+    const valid = new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+    const custom = {
+      ok: true, redirected: false, headers: valid.headers,
+      body: { getReader: () => ({
+        read() { notify(); return pending; },
+        cancel() { canceled++; return new Promise(() => {}); },
+        releaseLock() { released++; },
+      }) },
+    };
+    try {
+      const flow = session.finishSignIn(attempt, callback, { approved: true, signal: consent.signal }, {
+        nowSeconds: () => 100,
+        async request(_url, init) {
+          transport = init.signal;
+          return stage === "stalled token body" ? custom : valid;
+        },
+        async verifySignature() {
+          assert.equal(stage, "stalled identity verification");
+          notify();
+          return pending;
+        },
+      });
+      const stopped = assert.rejects(flow, stage === "stalled token body"
+        ? /code exchange could not be verified/ : /ChatGPT sign-in canceled/);
+      await registered;
+      assert.equal(closed, 1);
+      owner.abort();
+      await Promise.race([stopped, new Promise((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error("abort did not release " + stage)), 500);
+      })]);
+      assert.equal(transport.aborted, true);
+      assert.equal(consent.signal.aborted, false);
+      if (stage === "stalled token body") {
+        assert.equal(canceled, 1);
+        assert.equal(released, 1);
+        complete({ done: false, value: new TextEncoder().encode(JSON.stringify(value)) });
+      } else {
+        complete({ iss: "https://auth.openai.com", aud: "fixture-client", sub: "local-subject",
+          nonce: params.get("nonce"), exp: 140 });
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(closed, 1);
+      await assert.rejects(session.loadCatalog(async () => assert.fail("cancelled attempt published an identity")),
+        /plan session unavailable/);
+    } finally {
+      clearTimeout(watchdog);
+      complete({ done: true });
+      consent.abort();
+      attempt.cancel();
+      session.revoke();
+    }
+  });
+}
+
 test("SIWC only uses an opt-in, verified in-memory grant and refuses it at expiry", async () => {
   let now = 100;
   const fixture = await makePlanSessionFixture({ tokenUrl: tokenEndpoint, tokenFields: grantFields, nowSeconds: () => now });
