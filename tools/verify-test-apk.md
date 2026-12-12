@@ -77,3 +77,7 @@ the QA settings view is already open with Diagnostics collapsed, replace
 matching result. It stops before UI input if QA loses focus. Do not start a
 second port 18766 server before this mode; the runner starts and cleans up
 its own local fixture.
+
+## Field acceptance and ChatGPT sign-in
+
+See the [Android field-check plan](chatgpt-plan-field-check.md).
