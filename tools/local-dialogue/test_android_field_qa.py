@@ -10,6 +10,9 @@ state = run.__globals__
 QA = module["QA"]
 TITLE = module["FIELD_PROBE"][0]
 BODY = module["FIELD_RECEIVED"][0]
+QA_FOCUS = f"mCurrentFocus=Window{{2 u0 {QA}/.MainActivity}}"
+OTHER_FOCUS = "mCurrentFocus=Window{3 u0 com.android.launcher3/.Launcher}"
+
 
 
 def tree(*, body=None, package=QA, exact=True):
@@ -23,8 +26,11 @@ def tree(*, body=None, package=QA, exact=True):
 
 
 class FieldQaTest(unittest.TestCase):
-    def drive(self, hierarchies, *, airplane="1"):
+    def drive(self, hierarchies, *, airplane="1", focus=(QA_FOCUS, QA_FOCUS)):
+        windows = iter(focus)
         def adb(*args, **_):
+            if args[-2:] == ("window", "displays"):
+                return next(windows)
             if args[-1] == "airplane_mode_on":
                 return airplane
             if args[-1] == "wifi_on":
@@ -67,6 +73,8 @@ class FieldQaTest(unittest.TestCase):
         def adb(*args, **_):
             if "pidof" in args:
                 return "42"
+            if args[-2:] == ("dumpsys", "input"):
+                return f"  FocusedDisplayId: 0\n  FocusedWindows:\n    displayId=0, name='{QA}/.MainActivity'\n"
             if "power" in args:
                 return "mWakefulness=Awake\nraw power details should not appear\n"
             return "0" if args[-1] == "wifi_on" else "1" if args[-1] == "airplane_mode_on" else "Starting: Intent {}"
@@ -82,4 +90,31 @@ class FieldQaTest(unittest.TestCase):
             state["input_event"].assert_not_called()
             state["expo_rsa_activity_state"].assert_called_once_with("42")
             output.assert_any_call("Field QA startup: display=awake; qa=process-present; "
-                                   "activity=activity-created; crash=no-qa-crash-marker", flush=True)
+                                   "activity=activity-created; input=qa-main-window; crash=no-qa-crash-marker", flush=True)
+
+
+    def test_exact_focused_window_is_rechecked_before_each_tap(self):
+        for focus, prior in (
+            ((OTHER_FOCUS,), []),
+            ((QA_FOCUS, OTHER_FOCUS), [call("tap", "13", "23")]),
+            ((QA_FOCUS + "\n" + OTHER_FOCUS,), []),
+            ((f"mCurrentFocus=Window{{2 u0 {QA}/.MainActivityProxy}}",), []),
+        ):
+            with self.subTest(focus=focus), self.drive([tree()], focus=focus):
+                with self.assertRaisesRegex(RuntimeError, "no field tap sent"):
+                    run(software_emulator=True)
+                self.assertEqual(state["input_event"].call_args_list, prior)
+
+    def test_input_focus_distinguishes_active_qa_from_missing_or_foreign_targets(self):
+        def dump(name, *, display_id=0, target_display=0):
+            return (f"  FocusedDisplayId: {display_id}\n"
+                    f"  FocusedWindows:\n    displayId={target_display}, name='{name}'\n"
+                    f"  FocusRequests:\n    displayId=0, name='{QA}/.MainActivity' result='OK'\n")
+        classify = module["field_input_focus"]
+        self.assertEqual(classify(dump(f"{QA}/{QA}.MainActivity")), "qa-main-window")
+        self.assertEqual(classify(dump("private window name")), "other-input-window")
+        self.assertEqual(classify(dump(f"{QA}/.MainActivity", display_id=1)), "non-default-display")
+        self.assertEqual(classify(dump(f"{QA}/.MainActivity", target_display=1)), "no-default-input-window")
+        self.assertEqual(classify("  FocusedDisplayId: 0\n  FocusedWindows: <none>\n"), "no-input-window")
+        self.assertEqual(classify("  FocusedDisplayId: 0\n"), "unrecognized")
+        self.assertEqual(classify(dump(f"{QA}/.MainActivity") + "  FocusedDisplayId: 0\n"), "unrecognized")

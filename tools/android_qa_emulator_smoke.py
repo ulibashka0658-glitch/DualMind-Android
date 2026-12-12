@@ -677,6 +677,46 @@ def field_result(tree):
     return "pending"
 
 
+def field_input_focus(dump):
+    # InputDispatcher's FocusedWindows section is independent of Activity resume.
+    # This evidence is diagnostic only; it cannot authorize a tap.
+    display_ids = re.findall(r"^ *FocusedDisplayId: ([0-9]+) *$", dump, re.M)
+    if len(display_ids) != 1:
+        return "unrecognized"
+    if display_ids[0] != "0":
+        return "non-default-display"
+    blocks = list(re.finditer(r"^( *)FocusedWindows:( *<none>)? *$", dump, re.M))
+    if len(blocks) != 1:
+        return "unrecognized"
+    block = blocks[0]
+    if block[2]:
+        return "no-input-window"
+    names = []
+    for line in dump[block.end():].splitlines():
+        if not line.strip():
+            continue
+        if not line.startswith(block[1] + " "):
+            break
+        match = re.fullmatch(r" +displayId=([0-9]+), name='([^']+)' *", line)
+        if not match:
+            return "unrecognized"
+        if match[1] == "0":
+            names.append(match[2])
+    if len(names) != 1:
+        return "no-default-input-window" if not names else "unrecognized"
+    if names[0] in (f"{QA}/.MainActivity", f"{QA}/{QA}.MainActivity"):
+        return "qa-main-window"
+    return "other-input-window"
+
+
+def require_field_window_for_tap():
+    # The previous UI hierarchy may become stale while the emulator is slow.
+    windows = adb("shell", "dumpsys", "window", "displays", timeout=5)
+    targets = re.findall(r"^[ \t]*mCurrentFocus=Window\{[^\n]*?[ \t]u0[ \t]+([^\s}]+)\}[ \t]*$", windows, re.M)
+    if targets not in ([f"{QA}/.MainActivity"], [f"{QA}/{QA}.MainActivity"]):
+        raise RuntimeError("QA MainActivity no longer owns window focus; no field tap sent")
+
+
 def field_startup_diagnostics():
     # Report classifications only. Do not copy raw logcat, window or power output.
     pid = ""
@@ -697,8 +737,12 @@ def field_startup_diagnostics():
         display = match.group(1).lower() if match else "unknown"
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         display = "unavailable"
+    try:
+        input_focus = field_input_focus(adb("shell", "dumpsys", "input", timeout=5))
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        input_focus = "unavailable"
     return (f"display={display}; qa={process}; activity={expo_rsa_activity_state(pid) if pid else 'unknown'}; "
-            f"crash={transport_crash_state()}")
+            f"input={input_focus}; crash={transport_crash_state()}")
 
 
 def check_field_qa(*, software_emulator):
@@ -722,6 +766,7 @@ def check_field_qa(*, software_emulator):
     except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         print(f"Field QA startup: {field_startup_diagnostics()}", flush=True)
         raise
+    require_field_window_for_tap()
     input_event("tap", *map(str, toggle))
     find(FIELD_PROBE)
     before = hierarchy()
@@ -730,6 +775,7 @@ def check_field_qa(*, software_emulator):
     button = point(before, FIELD_PROBE)
     if not button:
         raise RuntimeError("Field QA button was no longer actionable before the tap")
+    require_field_window_for_tap()
     input_event("tap", *map(str, button))
     for _ in range(5):
         result = field_result(hierarchy())
