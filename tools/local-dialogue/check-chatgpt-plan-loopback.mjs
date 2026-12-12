@@ -1309,6 +1309,83 @@ test("a grant that expires while reading the catalog is not reused after clock r
   session.revoke();
 });
 
+test("overlapping authorized refreshes release the old reader and only publish the newest catalog",
+  { timeout: 2000 }, async () => {
+    const session = createChatGptPlanCatalogSession();
+    await grantSignIn(session, await signedGrantFixture());
+    const olderCaller = new AbortController();
+    const newerCaller = new AbortController();
+    let notify, count = 0, discarded = 0;
+    const reading = new Promise(resolve => { notify = resolve; });
+    const body = new ReadableStream({
+      pull(controller) {
+        if (++count === 1) controller.enqueue(new TextEncoder().encode('{"models":['));
+        else notify();
+      },
+      cancel() { discarded++; },
+    });
+    try {
+      const earlier = session.loadAuthorizedCatalog(async () => ({ ...grantResponse("previous"), body }),
+        olderCaller.signal);
+      const canceled = assert.rejects(earlier, /catalog cancelled/);
+      await reading;
+      assert.deepEqual(await session.loadAuthorizedCatalog(async () => grantResponse("latest"), newerCaller.signal),
+        [{ slug: "fixture:latest", displayName: "latest" }]);
+      await canceled;
+      assert.equal(discarded, 1);
+      assert.equal(body.locked, false);
+      assert.equal(olderCaller.signal.aborted, false);
+      olderCaller.abort();
+      assert.equal(newerCaller.signal.aborted, false);
+      await assert.rejects(session.exchangeAuthorizedText({ ...authorizedTurn, model: "fixture:previous" },
+        async () => assert.fail("stale model reached text transport"), newerCaller.signal), /authorization unavailable/);
+      assert.equal(await session.exchangeAuthorizedText({ ...authorizedTurn, model: "fixture:latest" },
+        async () => offlineTextResponse("latest catalog only"), newerCaller.signal), "latest catalog only");
+    } finally {
+      session.revoke();
+    }
+  });
+
+test("old catalog headers arriving after account replacement cannot publish or cancel the new account",
+  { timeout: 2000 }, async () => {
+    const session = createChatGptPlanCatalogSession();
+    const previousConsent = new AbortController();
+    const nextConsent = new AbortController();
+    await grantSignIn(session, await signedGrantFixture(), previousConsent.signal);
+    const next = await signedGrantFixture({}, undefined, {
+      subject: "synthetic-catalog-replacement", accessToken: "fixture.new-catalog",
+    });
+    let notify, finish, discarded = 0;
+    const opened = new Promise(resolve => { notify = resolve; });
+    try {
+      const previous = session.loadAuthorizedCatalog((_url, init) => new Promise(resolve => {
+        finish = resolve;
+        notify(init.signal);
+      }));
+      const canceled = assert.rejects(previous, /catalog cancelled/);
+      const outgoing = await opened;
+      assert.equal(await grantSignIn(session, next, nextConsent.signal), "verified");
+      await canceled;
+      assert.equal(outgoing.aborted, true);
+      assert.deepEqual(await session.loadAuthorizedCatalog(async (_url, init) => {
+        assert.equal(init.headers.Authorization, "Bearer fixture.new-catalog");
+        return grantResponse("replacement");
+      }), [{ slug: "fixture:replacement", displayName: "replacement" }]);
+      finish({ ...grantResponse("grant"), body: new ReadableStream({ cancel() { discarded++; } }) });
+      previousConsent.abort();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(discarded, 1);
+      assert.equal(nextConsent.signal.aborted, false);
+      const caller = new AbortController();
+      await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, async () => assert.fail("old model sent"),
+        caller.signal), /authorization unavailable/);
+      assert.equal(await session.exchangeAuthorizedText({ ...authorizedTurn, model: "fixture:replacement" },
+        async () => offlineTextResponse("new account only"), caller.signal), "new account only");
+    } finally {
+      session.revoke();
+    }
+  });
+
 test("catalog grant expiry cancels before headers and discards a late body", { timeout: 2000 }, async () => {
   let now = 100;
   const session = createChatGptPlanCatalogSession();
