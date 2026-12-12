@@ -6,13 +6,14 @@ import { ExpoSpeechRecognitionModule } from "expo-speech-recognition";
 import PromptButton from "../components/buttons/prompt-button";
 
 let mockApplicationId = "com.danemadsen.maid";
+let mockRoot: string | undefined;
 jest.mock("expo-application", () => ({ get applicationId() { return mockApplicationId; } }));
 const mockPrompt = jest.fn();
 const mockSetMappings = jest.fn();
 const mockSetRoot = jest.fn();
 let mockId = 0;
 jest.mock("@/context", () => ({
-  useChat: () => ({ mappings: {}, setMappings: mockSetMappings, root: undefined, setRoot: mockSetRoot }),
+  useChat: () => ({ mappings: {}, setMappings: mockSetMappings, root: mockRoot, setRoot: mockSetRoot }),
   useSystem: () => ({ systemPrompt: "", colorScheme: { primary: "#222" } }),
   useLLM: () => ({ ready: true, busy: false, prompt: mockPrompt, type: "Llama", parameters: {} }),
 }));
@@ -33,6 +34,7 @@ const recognizer = ExpoSpeechRecognitionModule as unknown as {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRoot = undefined;
   jest.spyOn(AppState, "addEventListener").mockReturnValue({ remove: jest.fn() });
   callbacks.clear();
   recognizer.addListener.mockImplementation((event: string, callback: Callback) => {
@@ -224,6 +226,22 @@ test("leaving the chat invalidates a delayed microphone permission without unmou
 
   await act(async () => { fireEvent.press(screen.getByTestId("dictate-button")); });
   expect(recognizer.start).toHaveBeenCalledTimes(1);
+  expect(mockPrompt).not.toHaveBeenCalled();
+});
+
+test("selecting a different chat stops the old dictation on the same screen", async () => {
+  mockRoot = "first-test-chat";
+  const screen = render(<Harness screenFocused />);
+  await act(async () => { fireEvent.press(screen.getByTestId("dictate-button")); });
+  emit("start");
+  emit("result", "Черновик");
+  mockRoot = "second-test-chat";
+  screen.rerender(<Harness screenFocused />);
+  expect(recognizer.abort).toHaveBeenCalledTimes(1);
+  emit("result", "Поздняя фраза");
+  emit("end");
+  expect(screen.queryByText("● Запись")).toBeNull();
+  expect(screen.getByTestId("test-draft")).toHaveTextContent("Черновик");
   expect(mockPrompt).not.toHaveBeenCalled();
 });
 

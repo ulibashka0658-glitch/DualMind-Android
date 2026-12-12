@@ -50,11 +50,17 @@ function PromptButton({ promptText, dispatchDraft, screenFocused = true, images,
   const submission = useRef(createDictationSubmission()).current;
   const legacy = useRef(createLegacyDictationLifetime()).current;
   const focused = useRef(screenFocused);
+  const dictationRoot = useRef(root);
   const focusChange = useRef<(value: boolean) => void>(() => {});
   useLayoutEffect(() => {
+    const changedChat = dictationRoot.current !== root;
+    dictationRoot.current = root;
     focused.current = screenFocused;
+    // The drawer can select a different chat without leaving the same route.
+    // End the old recording before allowing a fresh press in the selected chat.
+    if (changedChat && screenFocused) focusChange.current(false);
     focusChange.current(screenFocused);
-  }, [screenFocused]);
+  }, [root, screenFocused]);
 
   const prompt = () => {
     if (!LLM.ready) return;
