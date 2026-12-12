@@ -236,7 +236,7 @@ def check_android_rsa_runtime():
 
 
 EXPO_RSA_PHASES = ["entry", "registered", "render", "effect", "dispatch", "guarded", "bridge-loaded",
-                   "verified", "catalog-continuity-verified"]
+                   "verified", "catalog-continuity-verified", "oauth-cancel-verified"]
 
 
 def expo_rsa_phases(log, pid):
@@ -337,6 +337,7 @@ def check_expo_rsa_runtime():
                 if phases == expected:
                     log_expo_rsa_startup(pid)
                     print("PASS: isolated Expo RSA and two authorized offline turns preserved synthetic context", flush=True)
+                    print("PASS: isolated Expo OAuth cancellation released a stalled offline token reader", flush=True)
                     return
                 if phases != expected[:len(phases)]:
                     log_expo_rsa_startup(pid)

@@ -40,16 +40,17 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
                              for phase in phases)
 
         expected = ["entry", "registered", "render", "effect", "dispatch", "guarded", "bridge-loaded",
-                    "verified", "catalog-continuity-verified"]
+                    "verified", "catalog-continuity-verified", "oauth-cancel-verified"]
         foreign = log(43, ["failed"])
         with patch.object(smoke, "adb", side_effect=["Starting: Intent {}\n", "42\n",
                                                      log(42, expected) + "\n" + foreign, "", ""]) as command:
             with redirect_stdout(io.StringIO()) as output:
                 smoke.check_expo_rsa_runtime()
             self.assertIn("two authorized offline turns", output.getvalue())
+            self.assertIn("OAuth cancellation released a stalled offline token reader", output.getvalue())
             self.assertEqual(command.call_args_list[2].args[:4], ("logcat", "-d", "--pid", "42"))
             self.assertEqual(command.call_args.args[:6], ("logcat", "-d", "-b", "events", "--pid", "42"))
-        for phases in [["entry", "verified"], expected[:5] + ["refused"], expected[:6] + ["verified"], expected[:7] + ["catalog-continuity-verified"], ["entry", "render"], expected + ["verified"]]:
+        for phases in [["entry", "verified"], expected[:5] + ["refused"], expected[:6] + ["verified"], expected[:7] + ["catalog-continuity-verified"], expected[:-2] + ["oauth-cancel-verified"], ["entry", "render"], expected + ["verified"]]:
             with self.subTest(phases=phases), patch.object(smoke, "adb",
                   side_effect=["Starting: Intent {}\n", "42\n", log(42, phases)]):
                 with patch.object(smoke, "log_expo_rsa_startup"), self.assertRaisesRegex(

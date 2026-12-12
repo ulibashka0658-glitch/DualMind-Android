@@ -21,7 +21,7 @@ const hooks = registerHooks({
     }
     if (context.parentURL?.startsWith(qaRoot)) {
       if (specifier === "expo/fetch") return next(mockExpoFetch, context);
-      if (/^(?:\.\/expo-rsa-catalog-public-fixture|\.\/expo-chatgpt-plan-text-qa|\.\.\/\.\.\/context\/language-model\/chatgpt-(?:plan-catalog-session|oauth-attempt)|\.\.\/\.\.\/context\/language-model\/chatgpt-plan-text-turn)$/.test(specifier)) {
+      if (/^(?:\.\/expo-rsa-catalog-public-fixture|\.\/expo-chatgpt-plan-text-qa|\.\.\/\.\.\/context\/language-model\/chatgpt-(?:plan-catalog-session|oauth-attempt|oauth-bound-attempt)|\.\.\/\.\.\/context\/language-model\/chatgpt-plan-text-turn)$/.test(specifier)) {
         return next(specifier + ".ts", context);
       }
     }
@@ -40,6 +40,7 @@ const { createChatGptOAuthAttempt } = await import("../../context/language-model
 const { createChatGptPlanModelTransport } = await import("../../context/language-model/chatgpt-plan-model-transport.ts");
 const { createChatGptIdSignatureVerifier } = await import("../../context/language-model/chatgpt-id-signature.ts");
 const { checkLocalRsaCatalogFlow } = await import("./expo-rsa-catalog-flow-qa.ts");
+const { checkLocalBoundOAuthCancellation } = await import("./expo-rsa-cancel-qa.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -806,6 +807,11 @@ for (const cancellation of ["owner signal", "bound cancel", "new raw attempt"]) 
     }
   });
 }
+
+test("the Android-only entry fixture verifies an offline bound OAuth cancellation",
+  { timeout: 2000 }, async () => {
+    await checkLocalBoundOAuthCancellation(new AbortController().signal);
+  });
 
 for (const stage of ["stalled token body", "stalled identity verification"]) {
   test("bound owner abort releases " + stage + " after headers", { timeout: 2000 }, async () => {
