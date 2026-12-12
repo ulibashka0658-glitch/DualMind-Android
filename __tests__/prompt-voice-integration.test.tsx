@@ -1,6 +1,6 @@
 import React, { useReducer } from "react";
 import { initialSpeechDraft, reduceSpeechDraft } from "../utilities/speech-draft";
-import { Platform, Text, TextInput } from "react-native";
+import { AppState, Platform, Text, TextInput, type AppStateStatus } from "react-native";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { ExpoSpeechRecognitionModule } from "expo-speech-recognition";
 import PromptButton from "../components/buttons/prompt-button";
@@ -166,6 +166,46 @@ test("replaying a final update on the same input is pure", () => {
   expect(reduceSpeechDraft(input, action)).toEqual(reduceSpeechDraft(input, action));
   expect(reduceSpeechDraft(input, action).text).toBe("Привет как дела");
   expect(input.hypothesis).toBe("как");
+});
+
+test("standard dictation cannot start after its permission result outlives the screen", async () => {
+  const permission = jest.mocked(ExpoSpeechRecognitionModule.getPermissionsAsync);
+  let deliver!: (value: Awaited<ReturnType<typeof permission>>) => void;
+  permission.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+  const screen = render(<Harness />);
+  fireEvent.press(screen.getByTestId("dictate-button"));
+  expect(deliver).toBeDefined();
+  screen.unmount();
+  await act(async () => { deliver({ granted: true } as Awaited<ReturnType<typeof permission>>); });
+  expect(recognizer.start).not.toHaveBeenCalled();
+  expect(recognizer.abort).not.toHaveBeenCalled(); // no recording was started
+  expect(mockPrompt).not.toHaveBeenCalled();
+});
+
+test("standard dictation stops on background and keeps the unsent draft", async () => {
+  let stateChange: ((state: AppStateStatus) => void) | undefined;
+  const subscription = jest.spyOn(AppState, "addEventListener").mockImplementation((_event, listener) => {
+    stateChange = listener;
+    return { remove: jest.fn() };
+  });
+  const screen = render(<Harness />);
+  try {
+    await act(async () => { fireEvent.press(screen.getByTestId("dictate-button")); });
+    emit("start");
+    emit("result", "Оставить черновик");
+    act(() => stateChange?.("inactive"));
+    expect(recognizer.abort).not.toHaveBeenCalled(); // permission sheets can briefly take focus
+    act(() => stateChange?.("background"));
+    expect(recognizer.abort).toHaveBeenCalledTimes(1);
+    emit("result", "Запоздалый результат");
+    emit("end");
+    expect(screen.queryByText("● Запись")).toBeNull();
+    expect(screen.getByTestId("test-draft")).toHaveTextContent("Оставить черновик");
+    expect(mockPrompt).not.toHaveBeenCalled();
+  } finally {
+    screen.unmount();
+    subscription.mockRestore();
+  }
 });
 
 describe("scoped Android QA dictation", () => {

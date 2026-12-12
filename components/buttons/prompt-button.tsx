@@ -2,7 +2,7 @@ import { applyStreamedChatResponse } from "@/utilities/streamed-chat-response";
 import { MaterialIconButton } from "@/components/buttons/icon-button";
 import { useChat, useLLM, useSystem } from "@/context";
 import getMetadata from "@/utilities/metadata";
-import { createDictationSubmission } from "@/utilities/dictation-submission";
+import { createDictationSubmission, createLegacyDictationLifetime } from "@/utilities/dictation-submission";
 import { createScopedDictation } from "@/utilities/scoped-dictation";
 import type { SpeechDraftAction } from "@/utilities/speech-draft";
 import { applicationId } from "expo-application";
@@ -47,6 +47,7 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
   const scoped = useRef<ReturnType<typeof createScopedDictation> | null>(null);
   const [qaPhase, setQaPhase] = useState("idle");
   const submission = useRef(createDictationSubmission()).current;
+  const legacy = useRef(createLegacyDictationLifetime()).current;
 
   const prompt = () => {
     if (!LLM.ready) return;
@@ -126,49 +127,42 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
 
   const dictate = async () => {
     if (scoped.current) { await scoped.current.begin(); return; }
+    const attempt = legacy.begin();
+    if (!attempt) return;
     setStartingDictation(true);
     starting.current = true;
     dispatchDraft({ type: "begin" });
-    try {
-      let granted = false;
-      const perms = await ExpoSpeechRecognitionModule.getPermissionsAsync();
-      if (perms.granted) {
-        granted = true;
-      }
-      else if (perms.canAskAgain) {
-        const request = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
-        granted = request.granted;
-      }
-      else {
-        console.warn("Microphone permission denied and cannot ask again.");
-        starting.current = false;
-        dispatchDraft({ type: "end" });
-        setStartingDictation(false);
-        return;
-      }
-
-      if (!granted) {
-        console.warn("Microphone permission denied.");
-        starting.current = false;
-        dispatchDraft({ type: "end" });
-        setStartingDictation(false);
-        return;
-      }
-    } catch (error) {
-      console.error("Error requesting microphone permission:", error);
+    const finish = () => {
       starting.current = false;
       dispatchDraft({ type: "end" });
       setStartingDictation(false);
+    };
+    try {
+      const perms = await ExpoSpeechRecognitionModule.getPermissionsAsync();
+      if (!legacy.isPending(attempt)) return;
+      const granted = perms.granted ||
+        (perms.canAskAgain && (await ExpoSpeechRecognitionModule.requestPermissionsAsync()).granted);
+      if (!legacy.isPending(attempt)) return;
+      if (!granted) {
+        legacy.release(attempt);
+        console.warn("Microphone permission denied.");
+        finish();
+        return;
+      }
+    } catch (error) {
+      if (!legacy.release(attempt)) return;
+      console.error("Error requesting microphone permission:", error);
+      finish();
       return;
     }
 
+    if (!legacy.claim(attempt)) return;
     try {
       ExpoSpeechRecognitionModule.start(speechOptions);
     } catch (error) {
       console.error("Error starting speech recognition:", error);
-      starting.current = false;
-      dispatchDraft({ type: "end" });
-      setStartingDictation(false);
+      legacy.finish();
+      finish();
     }
   };
 
@@ -183,6 +177,7 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
       setDictating(false);
       setStartingDictation(false);
       console.warn("Unable to stop speech recognition:", error);
+      legacy.finish();
       try {
         ExpoSpeechRecognitionModule.abort();
       } catch {
@@ -229,8 +224,24 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
       }
     }
 
+    if (AppState.currentState !== "background") legacy.resume();
+    const abortLegacy = () => {
+      const abort = legacy.suspend();
+      starting.current = false;
+      if (abort) {
+        try { ExpoSpeechRecognitionModule.abort(); } catch { /* Native recognizer may already be gone. */ }
+      }
+    };
+    const appState = AppState.addEventListener("change", state => {
+      if (state === "active") legacy.resume();
+      if (state !== "background") return;
+      abortLegacy();
+      dispatchDraft({ type: "end" });
+      setDictating(false);
+      setStartingDictation(false);
+    });
     const startListener = ExpoSpeechRecognitionModule.addListener("start", () => {
-      if (!starting.current) return;
+      if (!legacy.owns() || !starting.current) return;
       starting.current = false;
       submission.reset();
       dispatchDraft({ type: "start" });
@@ -239,6 +250,8 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
     });
 
     const endListener = ExpoSpeechRecognitionModule.addListener("end", () => {
+      if (!legacy.owns()) return;
+      legacy.finish();
       starting.current = false;
       dispatchDraft({ type: "end" });
       setDictating(false);
@@ -246,7 +259,7 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
     });
 
     const resultListener = ExpoSpeechRecognitionModule.addListener("result", (event) => {
-      if (!submission.acceptsResults()) return;
+      if (!legacy.owns() || !submission.acceptsResults()) return;
       const transcript = event.results?.[0]?.transcript ?? "";
       if (!transcript.trim()) return;
       dispatchDraft({ type: "segment", transcript, isFinal: event.isFinal === true });
@@ -255,6 +268,8 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
 
     // If the lib supports it, this is worth having:
     const errorListener = ExpoSpeechRecognitionModule.addListener?.("error" as any, (event: any) => {
+      if (!legacy.owns()) return;
+      legacy.finish();
       console.error("Speech recognition error:", event);
       starting.current = false;
       dispatchDraft({ type: "end" });
@@ -267,8 +282,10 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
       endListener.remove();
       resultListener.remove();
       errorListener?.remove?.();
+      appState.remove();
+      abortLegacy();
     };
-  }, [dispatchDraft, submission]);
+  }, [dispatchDraft, legacy, submission]);
 
   if (dictating) {
     return (
