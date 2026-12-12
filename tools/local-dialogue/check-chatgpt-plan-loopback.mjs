@@ -35,6 +35,7 @@ const { buildChatGptPlanRequestBody } = await import("../../context/language-mod
 const { createChatGptPlanModelCatalogLoader } =
   await import("../../context/language-model/chatgpt-plan-model-catalog-loader.ts");
 const { createChatGptPlanCatalogSession } = await import("../../context/language-model/chatgpt-plan-catalog-session.ts");
+const { prepareBoundChatGptPlanAttempt } = await import("../../context/language-model/chatgpt-oauth-bound-attempt.ts");
 const { createChatGptOAuthAttempt } = await import("../../context/language-model/chatgpt-oauth-attempt.ts");
 const { createChatGptPlanModelTransport } = await import("../../context/language-model/chatgpt-plan-model-transport.ts");
 const { createChatGptIdSignatureVerifier } = await import("../../context/language-model/chatgpt-id-signature.ts");
@@ -746,6 +747,64 @@ function grantResponse(suffix = "grant") {
   const local = catalogResponse(suffix);
   return { ok: local.ok, status: local.status, headers: local.headers, body: local.body,
     url: modelEndpoint, redirected: false };
+}
+
+for (const cancellation of ["owner signal", "bound cancel", "new raw attempt"]) {
+  test("accepted callback cancels its pending exchange on " + cancellation, { timeout: 2000 }, async () => {
+    let calls = 0, closed = 0, discarded = 0;
+    const owner = new AbortController();
+    const consent = new AbortController(); // Intentionally independent of the UI attempt.
+    const crypto = { random32: () => new Uint8Array(32).fill(++calls),
+      sha256: async () => new Uint8Array(32).fill(7) };
+    const session = createChatGptPlanCatalogSession();
+    const raw = cancellation === "new raw attempt" ? createChatGptOAuthAttempt(crypto, () => 10_000) : null;
+    const attempt = raw ?? await prepareBoundChatGptPlanAttempt({
+      listener: { address: "127.0.0.1", port: 43210, close: () => { closed++; } },
+      client: { kind: "register" },
+      hostId: "urn:uuid:12345678-1234-4222-8333-123456789abc",
+      signal: owner.signal, crypto, now: () => 10_000,
+    });
+    const query = raw ? await raw.begin(43210, { kind: "register" }) : (() => {
+      const params = new URL(attempt.authorizationUrl).searchParams;
+      return { redirectUri: params.get("redirect_uri"), state: params.get("state") };
+    })();
+    const callback = query.redirectUri + "?" + new URLSearchParams({
+      state: query.state, code: "synthetic-code", client_id: "fixture-client",
+    });
+    let notify, finish, stopTest;
+    const requestStarted = new Promise(resolve => { notify = resolve; });
+    try {
+      const exchange = session.finishSignIn(attempt, callback, { approved: true, signal: consent.signal }, {
+        nowSeconds: () => 100,
+        request: (_url, init) => new Promise(resolve => { finish = resolve; notify(init.signal); }),
+        verifySignature: async () => assert.fail("cancelled attempt reached signature verification"),
+      });
+      const stopped = assert.rejects(exchange, /ChatGPT sign-in canceled/);
+      const transport = await requestStarted;
+      assert.equal(closed, raw ? 0 : 1);
+      const deadline = new Promise((_, reject) => {
+        stopTest = setTimeout(() => reject(new Error("attempt cancellation did not reach the exchange")), 500);
+      });
+      if (cancellation === "owner signal") owner.abort();
+      else if (cancellation === "bound cancel") attempt.cancel();
+      else await raw.begin(43211, { kind: "register" });
+      await Promise.race([stopped, deadline]);
+      assert.equal(transport.aborted, true);
+      assert.equal(consent.signal.aborted, false);
+      finish(new Response(new ReadableStream({ cancel() { discarded++; } }),
+        { headers: { "content-type": "application/json" } }));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(discarded, 1);
+      assert.equal(closed, raw ? 0 : 1);
+      await assert.rejects(session.loadCatalog(async () => assert.fail("cancelled identity was committed")),
+        /plan session unavailable/);
+    } finally {
+      clearTimeout(stopTest);
+      consent.abort();
+      attempt.cancel();
+      session.revoke();
+    }
+  });
 }
 
 test("SIWC only uses an opt-in, verified in-memory grant and refuses it at expiry", async () => {

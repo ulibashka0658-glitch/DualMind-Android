@@ -63,7 +63,11 @@ export async function prepareBoundChatGptPlanAttempt(args: {
           cancel();
           throw new Error("ChatGPT callback listener could not be closed");
         }
-        return { ...completed, isCurrent: () => !signal.aborted && completed.isCurrent() };
+        return {
+          ...completed,
+          abortSignals: [...completed.abortSignals, signal],
+          isCurrent: () => !signal.aborted && completed.isCurrent(),
+        };
       },
     };
   } catch {

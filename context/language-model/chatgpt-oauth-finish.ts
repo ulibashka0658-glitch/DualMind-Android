@@ -119,13 +119,17 @@ export async function finishChatGptPlanIdentity(
   deps: Dependencies,
   savedSubject?: string,
 ): Promise<"verified" | "denied"> {
-  const { callback, isCurrent } = attempt.completeForExchange(callbackUrl);
-  if (callback.kind === "denied") return "denied";
   checkActive(callerSignal);
+  const { callback, isCurrent, abortSignals } = attempt.completeForExchange(callbackUrl);
+  if (callback.kind === "denied") return "denied";
+  const sources = new Set([callerSignal, ...abortSignals]);
   const controller = new AbortController();
   const { signal } = controller;
   const abort = () => controller.abort();
-  callerSignal.addEventListener("abort", abort, { once: true });
+  for (const source of sources) {
+    if (source.aborted) abort();
+    else source.addEventListener("abort", abort, { once: true });
+  }
   const cutoff = performance.now() + EXCHANGE_TIMEOUT_MS;
   const timeout = setTimeout(abort, EXCHANGE_TIMEOUT_MS);
   const active = () => {
@@ -184,6 +188,6 @@ export async function finishChatGptPlanIdentity(
     return "verified";
   } finally {
     clearTimeout(timeout);
-    callerSignal.removeEventListener("abort", abort);
+    for (const source of sources) source.removeEventListener("abort", abort);
   }
 }

@@ -48,10 +48,17 @@ export function createChatGptOAuthAttempt(crypto: Crypto, now: () => number) {
   let generation = 0;
   let starting = false;
   let pending: Attempt | undefined;
+  let exchange: AbortController | undefined;
+  const stopExchange = () => {
+    const previous = exchange;
+    exchange = undefined;
+    previous?.abort();
+  };
   const cancel = () => {
     generation++;
     starting = false;
     pending = undefined;
+    stopExchange();
   };
   const expire = () => {
     if (pending && now() >= pending.expiresAt) cancel();
@@ -70,8 +77,11 @@ export function createChatGptOAuthAttempt(crypto: Crypto, now: () => number) {
       const authorizationClientId = client.kind === "register" ? DYNAMIC_CLIENT : client.clientId;
       starting = true;
       const started = ++generation;
-      const expiresAt = now() + MAX_AGE_MS;
       try {
+        // Listeners of an invalidated exchange can synchronously reenter.
+        stopExchange();
+        if (generation !== started) throw new Error("OAuth attempt no longer active");
+        const expiresAt = now() + MAX_AGE_MS;
         const redirectUri = "http://127.0.0.1:" + port + "/auth/callback";
         const state = encode256(crypto.random32());
         const nonce = encode256(crypto.random32());
@@ -129,7 +139,12 @@ export function createChatGptOAuthAttempt(crypto: Crypto, now: () => number) {
       const completedGeneration = generation;
       // Consuming the callback is one-use. A later begin or cancel invalidates
       // permission to publish the identity from this exchange.
-      return { callback, isCurrent: () => generation === completedGeneration };
+      const abortSignals: AbortSignal[] = [];
+      if (callback.kind !== "denied") {
+        exchange = new AbortController();
+        abortSignals.push(exchange.signal);
+      }
+      return { callback, abortSignals, isCurrent: () => generation === completedGeneration };
     },
   };
 }
