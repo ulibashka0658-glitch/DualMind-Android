@@ -40,7 +40,8 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
                              for phase in phases)
 
         expected = ["entry", "registered", "render", "effect", "dispatch", "guarded", "bridge-loaded",
-                    "verified", "catalog-continuity-verified", "oauth-cancel-verified"]
+                    "verified", "catalog-continuity-verified", "oauth-cancel-verified",
+                    "consent-preflight-verified"]
         foreign = log(43, ["failed"])
         with patch.object(smoke, "adb", side_effect=["Starting: Intent {}\n", "42\n",
                                                      log(42, expected) + "\n" + foreign, "", ""]) as command:
@@ -48,14 +49,28 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
                 smoke.check_expo_rsa_runtime()
             self.assertIn("two authorized offline turns", output.getvalue())
             self.assertIn("OAuth cancellation released a stalled offline token reader", output.getvalue())
+            self.assertIn("consent preflight refused automatic and stale attempts", output.getvalue())
             self.assertEqual(command.call_args_list[2].args[:4], ("logcat", "-d", "--pid", "42"))
             self.assertEqual(command.call_args.args[:6], ("logcat", "-d", "-b", "events", "--pid", "42"))
-        for phases in [["entry", "verified"], expected[:5] + ["refused"], expected[:6] + ["verified"], expected[:7] + ["catalog-continuity-verified"], expected[:-2] + ["oauth-cancel-verified"], ["entry", "render"], expected + ["verified"]]:
+        for phases in [["entry", "verified"], expected[:5] + ["refused"], expected[:6] + ["verified"], expected[:7] + ["catalog-continuity-verified"], expected[:-2] + ["consent-preflight-verified", "oauth-cancel-verified"], ["entry", "render"], expected + ["verified"]]:
             with self.subTest(phases=phases), patch.object(smoke, "adb",
                   side_effect=["Starting: Intent {}\n", "42\n", log(42, phases)]):
                 with patch.object(smoke, "log_expo_rsa_startup"), self.assertRaisesRegex(
                         RuntimeError, "Unexpected isolated Expo RSA phases"):
                     smoke.check_expo_rsa_runtime()
+
+    def test_missing_consent_preflight_marker_cannot_pass(self):
+        phases = smoke.EXPO_RSA_PHASES
+        lines = [f"I/ReactNativeJS(42): DUALMIND_CI_ANDROID_RSA_EXPO_V1 {phase}"
+                 for phase in phases[:-1]]
+        lines.append(f"I/ReactNativeJS(43): DUALMIND_CI_ANDROID_RSA_EXPO_V1 {phases[-1]}")
+        with patch.object(smoke, "adb", side_effect=["Starting: Intent {}\n", "42", "\n".join(lines),
+                                                    "", "", ""]), patch.object(
+                smoke.time, "monotonic", side_effect=[100, 101, 102, 103, 250]), patch.object(smoke.time, "sleep"):
+            with redirect_stdout(io.StringIO()) as output, self.assertRaisesRegex(
+                    RuntimeError, "Isolated Expo RSA did not finish"):
+                smoke.check_expo_rsa_runtime()
+            self.assertNotIn("PASS:", output.getvalue())
 
     def test_activity_evidence_requires_the_exact_pid_and_component(self):
         def event(tag, pid, activity):

@@ -37,7 +37,12 @@ async function verifyFixture(signal: AbortSignal) {
   const { checkLocalBoundOAuthCancellation } = await import("./tools/local-dialogue/expo-rsa-cancel-qa");
   if (signal.aborted) return;
   await checkLocalBoundOAuthCancellation(signal);
-  if (!signal.aborted) mark("oauth-cancel-verified");
+  if (signal.aborted) return;
+  mark("oauth-cancel-verified");
+  const { checkLocalConsentPreflight } = await import("./tools/local-dialogue/expo-rsa-consent-qa");
+  if (signal.aborted) return;
+  await checkLocalConsentPreflight(signal);
+  if (!signal.aborted) mark("consent-preflight-verified");
 }
 
 const startFixture = createLocalRsaDispatch(verifyFixture, mark);
