@@ -8,7 +8,7 @@ set -euo pipefail
 }
 apk=${1:?x86_64 QA APK required}
 mode=${2:-}
-[[ $# -le 2 && ( -z "$mode" || "$mode" == --text-turn || "$mode" == --text-transport ) ]] || exit 2
+[[ $# -le 2 && ( -z "$mode" || "$mode" == --text-turn || "$mode" == --text-transport || "$mode" == --field-qa ) ]] || exit 2
 if [[ "$mode" == --text-transport ]]; then
   [[ "${DUALMIND_CI_EXPO_TRANSPORT:-0}" == 1 && "${GITHUB_EVENT_NAME:-}" == push ]] || exit 2
 else
@@ -22,12 +22,18 @@ rsa_flag="${DUALMIND_CI_ANDROID_RSA:-0}"
 [[ "$rsa_flag" == 0 || ( "$rsa_flag" == 1 && "$mode" == --text-transport && "$continuity_flag" == 1 && "$button_flag" == 0 ) ]] || exit 2
 rsa_expo_flag="${DUALMIND_CI_ANDROID_RSA_EXPO:-0}"
 [[ "$rsa_expo_flag" == 0 || ( "$rsa_expo_flag" == 1 && "$mode" == --text-transport && "$continuity_flag" == 1 && "$button_flag" == 0 && "$rsa_flag" == 0 ) ]] || exit 2
+field_flag="${DUALMIND_ANDROID_FIELD_QA:-0}"
+if [[ "$mode" == --field-qa ]]; then
+  [[ "$field_flag" == 1 && "${GITHUB_EVENT_NAME:-}" == push ]] || exit 2
+else
+  [[ "$field_flag" == 0 ]] || exit 2
+fi
 emulator_env=(env)
 emulator_args=()
 if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then
   acceleration=on
   boot_budget=220
-elif [[ "$mode" == --text-turn || "$mode" == --text-transport ]]; then
+elif [[ "$mode" == --text-turn || "$mode" == --text-transport || "$mode" == --field-qa ]]; then
   # The public hosted runner may not expose KVM. Keep the same runner and privileges.
   acceleration=off
   emulator_env+=(ANDROID_I_WANT_MY_TCG=yes)
@@ -60,7 +66,7 @@ echo "Installing Android SDK packages ($image)"
 sdkmanager emulator "$image"
 echo "Creating isolated AVD"
 printf 'no\n' | avdmanager create avd --name dualmind-ci-smoke --package "$image"
-if [[ "$acceleration" == off && "$mode" == --text-turn ]]; then
+if [[ "$acceleration" == off && ( "$mode" == --text-turn || "$mode" == --field-qa ) ]]; then
   # Reduce software rendering load without shrinking Android's logical UI width.
   # Only the temporary AVD config is edited, never a connected device.
   config="$ANDROID_AVD_HOME/dualmind-ci-smoke.avd/config.ini"
@@ -136,6 +142,12 @@ fi
 # keyguard preparation as the other UI/Expo probes on this temporary AVD.
 adb -s "$serial" shell input keyevent 82
 if [[ "$rsa_expo_flag" == 1 ]]; then
+  software_emulator=0
+  if [[ "$acceleration" == off ]]; then software_emulator=1; fi
+  DUALMIND_QA_SOFTWARE_EMULATOR="$software_emulator" python -B tools/android_qa_emulator_smoke.py "$mode"
+  exit
+fi
+if [[ "$mode" == --field-qa ]]; then
   software_emulator=0
   if [[ "$acceleration" == off ]]; then software_emulator=1; fi
   DUALMIND_QA_SOFTWARE_EMULATOR="$software_emulator" python -B tools/android_qa_emulator_smoke.py "$mode"

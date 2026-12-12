@@ -19,7 +19,12 @@ UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 DIAGNOSTICS = ("Diagnostics and connection", "Диагностика и подключение")
 PROBE = ("Test model request cancellation", "Тест отмены запроса модели")
 TEXT_PROBE = ("Local text check", "Локальный текстовый тест")
-QA_CONTROL_IDS = {DIAGNOSTICS: "dualmind-diagnostics-toggle", TEXT_PROBE: "dualmind-local-text-check"}
+FIELD_PROBE = ("Two turns offline", "Две реплики без сети")
+FIELD_RECEIVED = ("Two synthetic turns carried context. No network or account was used.",
+                  "Две тестовые реплики передали контекст. Сеть и аккаунт не использовались.")
+FIELD_FAILED = ("The offline check failed.", "Офлайн-проверка не прошла.")
+QA_CONTROL_IDS = {DIAGNOSTICS: "dualmind-diagnostics-toggle", TEXT_PROBE: "dualmind-local-text-check",
+                  FIELD_PROBE: "dualmind-field-two-turns"}
 TEXT_RECEIVED = ("Synthetic response received. No sign-in attempted.",
                  "Тестовый ответ принят. Вход не выполнялся.")
 TEXT_FAILED = ("Check failed. Verify the local fixture.", "Проверка не выполнена. Проверьте локальный стенд.")
@@ -153,6 +158,8 @@ def point(tree, labels):
                   and node.get("resource-id") in (control_id, f"{QA}:id/{control_id}")]
     if len(identified) > 1:
         return None
+    if labels == FIELD_PROBE and not identified:
+        return None
     for node in identified or nodes:
         text = node.get("text", "").strip()
         desc = node.get("content-desc", "").strip()
@@ -173,13 +180,16 @@ def point(tree, labels):
     return None
 
 
-def find(labels, *, software_cold_start=False):
+def find(labels, *, software_cold_start=False, startup_timeout=45):
     dimensions = re.findall(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
     if not dimensions:
         raise RuntimeError("Missing emulator viewport")
     width, height = map(int, dimensions[-1])
     if software_cold_start:
-        wait_for_software_qa_window()
+        if startup_timeout == 45:
+            wait_for_software_qa_window()
+        else:
+            wait_for_software_qa_window(timeout=startup_timeout)
     for attempt in range(12):
         if software_cold_start and attempt == 0:
             tree = first_software_hierarchy()
@@ -339,13 +349,17 @@ def check_expo_rsa_runtime():
                        f"activity={expo_rsa_activity_state(last_pid)}, crash={transport_crash_state()}")
 
 
-def check_emulator(*, text_turn=False, text_transport=False):
+def check_emulator(*, text_turn=False, text_transport=False, field_qa=False):
     if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.getenv("DUALMIND_ANDROID_QA") != "1" or os.getenv("GITHUB_REF") != "refs/heads/maid-base"
             or os.getenv("GITHUB_REPOSITORY") != "ulibashka0658-glitch/DualMind-Android"
             or adb("emu", "avd", "name").splitlines()[0] != "dualmind-ci-smoke"
             or adb("shell", "getprop", "ro.kernel.qemu").strip() != "1"):
         raise RuntimeError("Refusing to run outside the isolated QA emulator")
+    field_flag = os.getenv("DUALMIND_ANDROID_FIELD_QA", "0")
+    if (field_flag != str(int(field_qa)) or field_qa and
+            (text_turn or text_transport or os.getenv("GITHUB_EVENT_NAME") != "push")):
+        raise RuntimeError("Field QA requires its exclusive push profile")
     if text_transport != (os.getenv("DUALMIND_CI_EXPO_TRANSPORT") == "1"):
         raise RuntimeError("Expo transport mode does not match the isolated build")
     manual_button = os.getenv("DUALMIND_CI_EXPO_BUTTON", "0")
@@ -375,6 +389,8 @@ def check_emulator(*, text_turn=False, text_transport=False):
         else:
             check_text_transport()
             check_text_transport_background()
+    elif field_qa:
+        check_field_qa(software_emulator=os.getenv("DUALMIND_QA_SOFTWARE_EMULATOR") == "1")
     elif text_turn:
         check_text_turn(software_emulator=os.getenv("DUALMIND_QA_SOFTWARE_EMULATOR") == "1")
     else:
@@ -649,6 +665,51 @@ def check_text_transport_background(*, manual_button=False):
     print(f"PASS: {prefix}isolated Android Expo client closed a held socket on background", flush=True)
 
 
+def field_result(tree):
+    texts = {node.get("text", "").strip() for node in tree.iter("node") if node.get("package") == QA}
+    if texts.intersection(FIELD_FAILED):
+        return "failed"
+    if texts.intersection(FIELD_PROBE) and texts.intersection(FIELD_RECEIVED):
+        return "passed"
+    return "pending"
+
+
+def check_field_qa(*, software_emulator):
+    # This profile runs the real diagnostics screen, not an auto-run Expo root.
+    adb("shell", "cmd", "connectivity", "airplane-mode", "enable", timeout=10)
+    adb("shell", "svc", "wifi", "disable", timeout=10)
+    if (adb("shell", "settings", "get", "global", "airplane_mode_on", timeout=5).strip() != "1"
+            or adb("shell", "settings", "get", "global", "wifi_on", timeout=5).strip() != "0"):
+        raise RuntimeError("Field QA emulator did not enter airplane mode with Wi-Fi off")
+    outcome = transport_start_state(adb("shell", "am", "start", "-a", "android.intent.action.VIEW",
+                                        "-d", "dualmind-qa://settings", "-p", QA, timeout=30))
+    if outcome != "intent-issued":
+        raise RuntimeError("Android did not accept the field QA settings launch")
+    if software_emulator:
+        toggle = find(DIAGNOSTICS, software_cold_start=True, startup_timeout=120)
+    else:
+        wait_for_software_qa_window(timeout=45)
+        toggle = find(DIAGNOSTICS)
+    input_event("tap", *map(str, toggle))
+    find(FIELD_PROBE)
+    before = hierarchy()
+    if field_result(before) != "pending":
+        raise RuntimeError("Unexpected field QA result before the tap")
+    button = point(before, FIELD_PROBE)
+    if not button:
+        raise RuntimeError("Field QA button was no longer actionable before the tap")
+    input_event("tap", *map(str, button))
+    for _ in range(5):
+        result = field_result(hierarchy())
+        if result == "failed":
+            raise RuntimeError("The Android field QA check reported failure")
+        if result == "passed":
+            print("PASS: field QA button verified two synthetic turns in airplane mode", flush=True)
+            return
+        time.sleep(1)
+    raise RuntimeError("Android did not display a completed field QA result")
+
+
 def check_text_turn(*, software_emulator=False):
     diagnostics = (find(DIAGNOSTICS, software_cold_start=True) if software_emulator else find(DIAGNOSTICS))
     input_event("tap", *map(str, diagnostics))
@@ -685,10 +746,11 @@ if __name__ == "__main__":
     mode.add_argument("--phone-run", metavar="QA_VERSION", type=int)
     mode.add_argument("--text-turn", action="store_true")
     mode.add_argument("--text-transport", action="store_true")
+    mode.add_argument("--field-qa", action="store_true")
     args = parser.parse_args()
     version = args.phone_preflight if args.phone_preflight is not None else args.phone_run
     if version is None:
-        check_emulator(text_turn=args.text_turn, text_transport=args.text_transport)
+        check_emulator(text_turn=args.text_turn, text_transport=args.text_transport, field_qa=args.field_qa)
     else:
         try:
             if not 1 <= version <= 2_147_483_647:

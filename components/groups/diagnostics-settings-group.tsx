@@ -628,7 +628,7 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
             />
           )}
           {fieldQa && (
-            <Pressable accessibilityRole="button" disabled={busy || localBrowserPending}
+            <Pressable testID="dualmind-field-two-turns" accessibilityRole="button" disabled={busy || localBrowserPending}
               onPress={() => void runLocalTextQa(fieldQa, "field")} style={styles.button}>
               <Text style={styles.buttonText}>{t("Две реплики без сети", "Two turns offline")}</Text>
             </Pressable>

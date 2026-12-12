@@ -112,13 +112,18 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
+      - name: Smoke-test the manual offline field QA button on Android
+        if: env.DUALMIND_ANDROID_FIELD_QA == '1' && contains(github.event.head_commit.message, '[android-field-smoke]')
+        timeout-minutes: 18
+        run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk --field-qa
+
       - name: Smoke-test native provider cancellation on Android
-        if: env.DUALMIND_CI_EXPO_TRANSPORT != '1' && github.event_name == 'push' && github.event.repository.private == false && env.DUALMIND_ANDROID_QA == '1' && contains(github.event.head_commit.message, '[android-native-smoke]')
+        if: env.DUALMIND_ANDROID_FIELD_QA != '1' && env.DUALMIND_CI_EXPO_TRANSPORT != '1' && github.event_name == 'push' && github.event.repository.private == false && env.DUALMIND_ANDROID_QA == '1' && contains(github.event.head_commit.message, '[android-native-smoke]')
         timeout-minutes: 12
         run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk
 
       - name: Smoke-test local text exchange on Android
-        if: env.DUALMIND_CI_EXPO_TRANSPORT != '1' && github.event_name == 'push' && github.event.repository.private == false && env.DUALMIND_ANDROID_QA == '1' && contains(github.event.head_commit.message, '[android-text-smoke]')
+        if: env.DUALMIND_ANDROID_FIELD_QA != '1' && env.DUALMIND_CI_EXPO_TRANSPORT != '1' && github.event_name == 'push' && github.event.repository.private == false && env.DUALMIND_ANDROID_QA == '1' && contains(github.event.head_commit.message, '[android-text-smoke]')
         timeout-minutes: 18
         run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk --text-turn
 
