@@ -335,15 +335,21 @@ test("field QA runs only after a tap and reports synthetic success", async () =>
   mockApplicationId = "com.danemadsen.maid.qa";
   mockFieldQaAvailable = true;
   jest.replaceProperty(Platform, "OS", "android");
-  jest.replaceProperty(AppState, "currentState", "active");
-  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
-  mockRunFieldQa.mockResolvedValueOnce(undefined);
-  const screen = render(<DiagnosticsSettingsGroup screenFocused />);
-  fireEvent.press(screen.getByText("Expand"));
-  expect(mockRunFieldQa).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByText("Two turns offline"));
-  await waitFor(() => expect(alert).toHaveBeenCalledWith(
-    "Two turns offline", "Two synthetic turns carried context. No network or account was used."));
-  expect(mockRunFieldQa).toHaveBeenCalledTimes(1);
-  expect(mockRunTextQa).not.toHaveBeenCalled();
+  const currentState = Object.getOwnPropertyDescriptor(AppState, "currentState");
+  Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });
+  try {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    mockRunFieldQa.mockResolvedValueOnce(undefined);
+    const screen = render(<DiagnosticsSettingsGroup screenFocused />);
+    fireEvent.press(screen.getByText("Expand"));
+    expect(mockRunFieldQa).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByText("Two turns offline"));
+    await waitFor(() => expect(alert).toHaveBeenCalledWith(
+      "Two turns offline", "Two synthetic turns carried context. No network or account was used."));
+    expect(mockRunFieldQa).toHaveBeenCalledTimes(1);
+    expect(mockRunTextQa).not.toHaveBeenCalled();
+  } finally {
+    if (currentState) Object.defineProperty(AppState, "currentState", currentState);
+    else Reflect.deleteProperty(AppState, "currentState");
+  }
 });
