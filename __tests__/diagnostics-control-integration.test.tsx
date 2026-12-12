@@ -1,5 +1,5 @@
 import React from "react";
-import { Alert, AppState, Platform, Share, type AppStateStatus } from "react-native";
+import { Alert, AppState, Linking, Platform, Share, type AppStateStatus } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import DiagnosticsSettingsGroup from "../components/groups/diagnostics-settings-group";
@@ -347,6 +347,50 @@ test("field QA runs only after a tap and reports synthetic success", async () =>
     await waitFor(() => expect(alert).toHaveBeenCalledWith(
       "Two turns offline", "Two synthetic turns carried context. No network or account was used."));
     expect(mockRunFieldQa).toHaveBeenCalledTimes(1);
+    expect(mockRunTextQa).not.toHaveBeenCalled();
+  } finally {
+    if (currentState) Object.defineProperty(AppState, "currentState", currentState);
+    else Reflect.deleteProperty(AppState, "currentState");
+  }
+});
+
+test("field QA cancels on route blur and only a fresh press may display success", async () => {
+  mockApplicationId = "com.danemadsen.maid.qa";
+  mockFieldQaAvailable = true;
+  jest.replaceProperty(Platform, "OS", "android");
+  const currentState = Object.getOwnPropertyDescriptor(AppState, "currentState");
+  Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });
+  try {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    const browser = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined);
+    let release!: () => void;
+    mockRunFieldQa.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const screen = render(<DiagnosticsSettingsGroup screenFocused />);
+    fireEvent.press(screen.getByTestId("dualmind-diagnostics-toggle"));
+    const field = () => screen.getByTestId("dualmind-field-two-turns");
+    expect(mockRunFieldQa).not.toHaveBeenCalled();
+    fireEvent.press(field());
+    expect(mockRunFieldQa).toHaveBeenCalledTimes(1);
+    expect(field()).toBeDisabled();
+    const first = mockRunFieldQa.mock.calls[0][0];
+
+    screen.rerender(<DiagnosticsSettingsGroup screenFocused={false} />);
+    expect(first.aborted).toBe(true);
+    screen.rerender(<DiagnosticsSettingsGroup screenFocused />);
+    fireEvent.press(field());
+    expect(mockRunFieldQa).toHaveBeenCalledTimes(1);
+    await act(async () => { release(); });
+    expect(alert).not.toHaveBeenCalled();
+
+    expect(field()).toBeEnabled();
+    mockRunFieldQa.mockResolvedValueOnce(undefined);
+    fireEvent.press(field());
+    await waitFor(() => expect(alert).toHaveBeenCalledWith(
+      "Two turns offline", "Two synthetic turns carried context. No network or account was used."));
+    expect(alert).toHaveBeenCalledTimes(1);
+    expect(mockRunFieldQa).toHaveBeenCalledTimes(2);
+    expect(mockRunFieldQa.mock.calls[1][0]).not.toBe(first);
+    expect(browser).not.toHaveBeenCalled();
     expect(mockRunTextQa).not.toHaveBeenCalled();
   } finally {
     if (currentState) Object.defineProperty(AppState, "currentState", currentState);
