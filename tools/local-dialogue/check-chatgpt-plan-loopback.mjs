@@ -14,8 +14,22 @@ const expoFixtureFetch = Symbol.for("dualmind.ci.expo.fixture.fetch");
 const mockExpoFetch = "data:text/javascript," + encodeURIComponent(
   'export function fetch(...args) {return globalThis[Symbol.for("dualmind.ci.expo.fixture.fetch")](...args);}',
 );
+const fieldMocksKey = Symbol.for("dualmind.ci.field.mocks");
+const fieldMocksModule = source => "data:text/javascript," + encodeURIComponent(
+  'const mock = () => globalThis[Symbol.for("dualmind.ci.field.mocks")];' + source);
+const fieldMocks = new Map([
+  ["react-native", 'export const Platform = { get OS() { return mock().os; } };'],
+  ["expo-application", 'export const applicationId = "com.danemadsen.maid.qa";'],
+  ["expo-crypto", 'export const randomUUID = () => mock().random();'],
+  ["./expo-chatgpt-plan-rsa-qa", 'export const verifyExpoLocalRs256 = () => { throw Error("Unexpected native call"); };'],
+  ["./expo-rsa-catalog-flow-qa", 'export const checkLocalRsaCatalogFlow = (...args) => mock().catalog(...args);'],
+  ["./expo-rsa-consent-qa", 'export const checkLocalConsentPreflight = (...args) => mock().preflight(...args);'],
+]);
 const hooks = registerHooks({
   resolve(specifier, context, next) {
+    if (context.parentURL === new URL("expo-field-rsa-catalog-qa.ts", qaRoot).href && fieldMocks.has(specifier)) {
+      return next(fieldMocksModule(fieldMocks.get(specifier)), context);
+    }
     if (context.parentURL?.startsWith(root) && /^\.\/[a-z-]+$/.test(specifier)) {
       return next(specifier + ".ts", context);
     }
@@ -42,6 +56,7 @@ const { createChatGptIdSignatureVerifier } = await import("../../context/languag
 const { checkLocalRsaCatalogFlow } = await import("./expo-rsa-catalog-flow-qa.ts");
 const { checkLocalBoundOAuthCancellation } = await import("./expo-rsa-cancel-qa.ts");
 const { checkLocalConsentPreflight } = await import("./expo-rsa-consent-qa.ts");
+const { checkExpoFieldRsaCatalog } = await import("./expo-field-rsa-catalog-qa.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -817,6 +832,56 @@ test("the Android-only entry fixture verifies an offline bound OAuth cancellatio
 test("the Android-only entry fixture requires explicit consent preparation and rejects stale storage",
   { timeout: 2000 }, async () => {
     await checkLocalConsentPreflight(new AbortController().signal);
+  });
+
+test("field runner gates the catalog on offline preflight completion",
+  { timeout: 2000 }, async () => {
+    const attempts = [];
+    let release, reject;
+    const mock = {
+      os: "ios",
+      random: () => { attempts.push("random"); return "12345678-1234-4222-8333-123456789abc"; },
+      catalog: async (_verify, signal, marker) => {
+        assert.equal(signal.aborted, false);
+        assert.equal(marker, "12345678123442228333123456789abc");
+        attempts.push("catalog");
+      },
+      preflight: signal => {
+        assert.equal(signal.aborted, false);
+        attempts.push("preflight");
+        return new Promise((resolve, fail) => { release = resolve; reject = fail; });
+      },
+    };
+    globalThis[fieldMocksKey] = mock;
+    try {
+      await assert.rejects(checkExpoFieldRsaCatalog(new AbortController().signal), /refused/);
+      assert.deepEqual(attempts, []);
+      mock.os = "android";
+      const stopped = new AbortController();
+      const alreadyAborted = new AbortController();
+      alreadyAborted.abort();
+      await assert.rejects(checkExpoFieldRsaCatalog(alreadyAborted.signal), /refused/);
+      assert.deepEqual(attempts, []);
+      const abandoned = checkExpoFieldRsaCatalog(stopped.signal);
+      assert.deepEqual(attempts, ["preflight"]);
+      stopped.abort();
+      release();
+      await assert.rejects(abandoned, /cancelled/);
+      assert.deepEqual(attempts.splice(0), ["preflight"]);
+
+      const broken = checkExpoFieldRsaCatalog(new AbortController().signal);
+      reject(new Error("synthetic preflight failure"));
+      await assert.rejects(broken, /preflight failure/);
+      assert.deepEqual(attempts.splice(0), ["preflight"]);
+
+      const fresh = checkExpoFieldRsaCatalog(new AbortController().signal);
+      assert.deepEqual(attempts, ["preflight"]);
+      release();
+      await fresh;
+      assert.deepEqual(attempts, ["preflight", "random", "catalog"]);
+    } finally {
+      delete globalThis[fieldMocksKey];
+    }
   });
 
 for (const stage of ["stalled token body", "stalled identity verification"]) {

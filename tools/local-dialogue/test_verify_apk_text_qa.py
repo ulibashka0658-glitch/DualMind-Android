@@ -13,6 +13,7 @@ ENDPOINT = b"http://127.0.0.1:18766/completed"
 RSA = b"DUALMIND_CI_ANDROID_RSA_EXPO_V1"
 SLUG = b"fixture:android-rsa"
 GRANT = b"dualmind.synthetic.grant"
+CONSENT = b"Offline consent preflight fixture mismatch"
 DEX = b"dex\n035\x00"
 TAG = b"\x0cDualMindQaRn\x00"
 
@@ -84,7 +85,7 @@ class VerifyApkTextQaTest(unittest.TestCase):
     def test_rsa_bundle_has_only_the_network_free_entry(self):
         with tempfile.TemporaryDirectory() as work:
             for encoding in ("ascii", "utf-16le"):
-                literals = b"\x01".join(word.decode().encode(encoding) for word in (SLUG, GRANT))
+                literals = b"\x01".join(word.decode().encode(encoding) for word in (SLUG, GRANT, CONSENT))
                 signed_fixture = RSA + b"\x01" + literals
                 qa_dexes = [("classes.dex", DEX), ("classes2.dex", DEX + TAG)]
                 apk = self.make_apk(Path(work), [(BUNDLE, signed_fixture)], dexes=qa_dexes)
@@ -135,13 +136,14 @@ class VerifyApkTextQaTest(unittest.TestCase):
             for encoding in ("ascii", "utf-16le"):
                 with self.subTest(encoding=encoding):
                     marker = "DUALMIND_ANDROID_FIELD_QA_V1 refused".encode(encoding)
-                    fixture = ENDPOINT + marker + SLUG + GRANT
+                    consent = CONSENT.decode("ascii").encode(encoding)
+                    fixture = ENDPOINT + marker + SLUG + GRANT + consent
                     apk = self.make_apk(Path(work), [(BUNDLE, fixture)])
                     verify(apk, True, field=True)
                     for qa in (False, True):
                         with self.assertRaisesRegex(ValueError, "field QA entry mismatch"):
                             verify(apk, qa)
-                    for missing in (marker, SLUG, GRANT):
+                    for missing in (marker, SLUG, GRANT, consent):
                         apk = self.make_apk(Path(work), [(BUNDLE, fixture.replace(missing, b""))])
                         with self.assertRaisesRegex(ValueError, "mismatch"):
                             verify(apk, True, field=True)
@@ -152,3 +154,13 @@ class VerifyApkTextQaTest(unittest.TestCase):
                     apk = self.make_apk(Path(work), [(BUNDLE, fixture)], dexes=[("classes.dex", DEX + TAG)])
                     with self.assertRaisesRegex(ValueError, "Native React observer mismatch"):
                         verify(apk, True, field=True)
+
+
+    def test_consent_fixture_cannot_leak_into_ordinary_or_non_field_qa(self):
+        with tempfile.TemporaryDirectory() as work:
+            for marker in (CONSENT, CONSENT.decode("ascii").encode("utf-16le")):
+                for qa in (False, True):
+                    with self.subTest(qa=qa, marker=marker):
+                        apk = self.make_apk(Path(work), [(BUNDLE, (ENDPOINT if qa else b"") + marker)])
+                        with self.assertRaisesRegex(ValueError, "Consent preflight fixture mismatch"):
+                            verify(apk, qa)
