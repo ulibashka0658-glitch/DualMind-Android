@@ -8,7 +8,7 @@ import PromptImageButton from "../buttons/prompt-image-button";
 import PromptInputField from "../fields/prompt-input-field";
 import PromptImagesView from "../views/prompt-images-view";
 
-function PromptInputGroup() {
+function PromptInputGroup({ screenFocused }: { screenFocused: boolean }) {
   const { colorScheme } = useSystem();
 
   const [{ text: promptText }, dispatchDraft] = useReducer(reduceSpeechDraft, initialSpeechDraft);
@@ -73,6 +73,7 @@ function PromptInputGroup() {
         <PromptButton 
           promptText={promptText} 
           dispatchDraft={dispatchDraft} 
+          screenFocused={screenFocused}
           images={images} 
           setImages={setImages} 
         />

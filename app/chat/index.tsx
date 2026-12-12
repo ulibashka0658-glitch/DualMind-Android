@@ -3,6 +3,7 @@ import PromptInputGroup from "@/components/groups/prompt-input-group";
 import MessageView from "@/components/views/message/message-view";
 import { useChat, useSystem } from "@/context";
 import { randomUUID } from "expo-crypto";
+import { useIsFocused } from "expo-router";
 import { getConversation, hasNode, MessageNode } from "message-nodes";
 import { FlatList, StyleSheet, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
@@ -12,6 +13,7 @@ function Chat() {
   const { colorScheme } = useSystem();
   const { mappings, root } = useChat();
   const insets = useSafeAreaInsets();
+  const screenFocused = useIsFocused();
 
   const renderItem = ({ item }: { item: MessageNode }) => (
     <MessageView
@@ -58,7 +60,7 @@ function Chat() {
         renderItem={renderItem}
       /> : <View style={styles.list} />}
       <View style={styles.composer}>
-        <PromptInputGroup />
+        <PromptInputGroup screenFocused={screenFocused} />
       </View>
     </KeyboardAvoidingView>
   );

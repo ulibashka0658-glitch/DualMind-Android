@@ -41,12 +41,12 @@ beforeEach(() => {
   });
 });
 
-function Harness() {
+function Harness({ screenFocused = true }: { screenFocused?: boolean } = {}) {
   const [{ text: draft }, dispatchDraft] = useReducer(reduceSpeechDraft, initialSpeechDraft);
   return <>
     <Text testID="test-draft">{draft}</Text>
     <TextInput testID="test-manual" onChangeText={text => dispatchDraft({ type: "edit", text })} />
-    <PromptButton promptText={draft} dispatchDraft={dispatchDraft} images={[]} setImages={() => {}} />
+    <PromptButton promptText={draft} dispatchDraft={dispatchDraft} screenFocused={screenFocused} images={[]} setImages={() => {}} />
   </>;
 }
 
@@ -208,6 +208,25 @@ test("standard dictation stops on background and keeps the unsent draft", async 
   }
 });
 
+test("leaving the chat invalidates a delayed microphone permission without unmounting", async () => {
+  const permission = jest.mocked(ExpoSpeechRecognitionModule.getPermissionsAsync);
+  let deliver!: (value: Awaited<ReturnType<typeof permission>>) => void;
+  permission.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+  const screen = render(<Harness screenFocused />);
+  fireEvent.press(screen.getByTestId("dictate-button"));
+  expect(deliver).toBeDefined();
+  screen.rerender(<Harness screenFocused={false} />);
+  fireEvent.press(screen.getByTestId("dictate-button"));
+  expect(permission).toHaveBeenCalledTimes(1);
+  screen.rerender(<Harness screenFocused />);
+  await act(async () => { deliver({ granted: true } as Awaited<ReturnType<typeof permission>>); });
+  expect(recognizer.start).not.toHaveBeenCalled();
+
+  await act(async () => { fireEvent.press(screen.getByTestId("dictate-button")); });
+  expect(recognizer.start).toHaveBeenCalledTimes(1);
+  expect(mockPrompt).not.toHaveBeenCalled();
+});
+
 describe("scoped Android QA dictation", () => {
   const qa = Object.assign(recognizer, {
     dualmindSpeechVersion: jest.fn().mockReturnValue(1),
@@ -271,6 +290,20 @@ describe("scoped Android QA dictation", () => {
     expect(screen.getByTestId("test-draft")).toHaveTextContent("Один финал");
     expect(screen.queryByTestId("dictate-button")).toBeNull();
     packet(id, "closed");
+    expect(mockPrompt).not.toHaveBeenCalled();
+  });
+
+  test("moving to another route cancels the scoped recording without sending the draft", async () => {
+    const screen = render(<Harness screenFocused />);
+    const id = await begin(screen);
+    result(id, "Черновик", false);
+    screen.rerender(<Harness screenFocused={false} />);
+    expect(qa.dualmindSpeechCancel).toHaveBeenCalledTimes(1);
+    expect(qa.dualmindSpeechCancel).toHaveBeenCalledWith(id);
+    result(id, "Поздний текст");
+    packet(id, "closed");
+    expect(screen.queryByText("● Запись")).toBeNull();
+    expect(screen.getByTestId("test-draft")).toHaveTextContent("Черновик");
     expect(mockPrompt).not.toHaveBeenCalled();
   });
 

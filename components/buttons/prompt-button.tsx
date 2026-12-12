@@ -32,11 +32,12 @@ const speechOptions: SpeechOptions = {
 interface PromptButtonProps {
   promptText: string; 
   dispatchDraft: Dispatch<SpeechDraftAction>;
+  screenFocused?: boolean;
   images: Array<ImagePickerAsset>;
   setImages: Dispatch<SetStateAction<Array<ImagePickerAsset>>>;
 };
 
-function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptButtonProps) {
+function PromptButton({ promptText, dispatchDraft, screenFocused = true, images, setImages }: PromptButtonProps) {
   const { mappings, setMappings, root, setRoot } = useChat();
   const { colorScheme, systemPrompt } = useSystem();
   const LLM = useLLM();
@@ -48,6 +49,12 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
   const [qaPhase, setQaPhase] = useState("idle");
   const submission = useRef(createDictationSubmission()).current;
   const legacy = useRef(createLegacyDictationLifetime()).current;
+  const focused = useRef(screenFocused);
+  const focusChange = useRef<(value: boolean) => void>(() => {});
+  useLayoutEffect(() => {
+    focused.current = screenFocused;
+    focusChange.current(screenFocused);
+  }, [screenFocused]);
 
   const prompt = () => {
     if (!LLM.ready) return;
@@ -126,6 +133,7 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
   };
 
   const dictate = async () => {
+    if (!focused.current) return;
     if (scoped.current) { await scoped.current.begin(); return; }
     const attempt = legacy.begin();
     if (!attempt) return;
@@ -215,7 +223,9 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
           if (state === "background") session.cancel();
         });
         scoped.current = session;
+        focusChange.current = value => { if (!value) session.cancel(); };
         return () => {
+          focusChange.current = () => {};
           scoped.current = null;
           session.dispose();
           listener.remove();
@@ -224,7 +234,8 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
       }
     }
 
-    if (AppState.currentState !== "background") legacy.resume();
+    let foreground = AppState.currentState !== "background";
+    if (foreground && focused.current) legacy.resume();
     const abortLegacy = () => {
       const abort = legacy.suspend();
       starting.current = false;
@@ -232,13 +243,24 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
         try { ExpoSpeechRecognitionModule.abort(); } catch { /* Native recognizer may already be gone. */ }
       }
     };
-    const appState = AppState.addEventListener("change", state => {
-      if (state === "active") legacy.resume();
-      if (state !== "background") return;
+    const pauseLegacy = () => {
       abortLegacy();
       dispatchDraft({ type: "end" });
       setDictating(false);
       setStartingDictation(false);
+    };
+    focusChange.current = value => {
+      if (!value) pauseLegacy();
+      else if (foreground) legacy.resume();
+    };
+    const appState = AppState.addEventListener("change", state => {
+      if (state === "active") {
+        foreground = true;
+        if (focused.current) legacy.resume();
+      } else if (state === "background") {
+        foreground = false;
+        pauseLegacy();
+      }
     });
     const startListener = ExpoSpeechRecognitionModule.addListener("start", () => {
       if (!legacy.owns() || !starting.current) return;
@@ -283,6 +305,7 @@ function PromptButton({ promptText, dispatchDraft, images, setImages }: PromptBu
       resultListener.remove();
       errorListener?.remove?.();
       appState.remove();
+      focusChange.current = () => {};
       abortLegacy();
     };
   }, [dispatchDraft, legacy, submission]);
