@@ -33,6 +33,7 @@ const recognizer = ExpoSpeechRecognitionModule as unknown as {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.spyOn(AppState, "addEventListener").mockReturnValue({ remove: jest.fn() });
   callbacks.clear();
   recognizer.addListener.mockImplementation((event: string, callback: Callback) => {
     callbacks.set(event, callback);
@@ -184,7 +185,7 @@ test("standard dictation cannot start after its permission result outlives the s
 
 test("standard dictation stops on background and keeps the unsent draft", async () => {
   let stateChange: ((state: AppStateStatus) => void) | undefined;
-  const subscription = jest.spyOn(AppState, "addEventListener").mockImplementation((_event, listener) => {
+  jest.mocked(AppState.addEventListener).mockImplementation((_event, listener) => {
     stateChange = listener;
     return { remove: jest.fn() };
   });
@@ -204,7 +205,6 @@ test("standard dictation stops on background and keeps the unsent draft", async 
     expect(mockPrompt).not.toHaveBeenCalled();
   } finally {
     screen.unmount();
-    subscription.mockRestore();
   }
 });
 
