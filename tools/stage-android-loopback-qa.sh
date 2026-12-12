@@ -2,6 +2,14 @@
 set -euo pipefail
 
 [[ "${DUALMIND_ANDROID_QA:-0}" == 1 ]] || { echo "Android QA build required." >&2; exit 1; }
+if [[ "${DUALMIND_ANDROID_FIELD_QA:-0}" == 1 ]]; then
+  [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+    "${RUNNER_OS:-}" == Linux && "${GITHUB_REPOSITORY:-}" == ulibashka0658-glitch/DualMind-Android &&
+    "${GITHUB_REF:-}" == refs/heads/maid-base && "${GITHUB_EVENT_NAME:-}" == push &&
+    "${DUALMIND_CI_EXPO_TRANSPORT:-0}" == 0 && "${DUALMIND_CI_EXPO_BUTTON:-0}" == 0 &&
+    "${DUALMIND_CI_EXPO_CONTINUITY:-0}" == 0 && "${DUALMIND_CI_ANDROID_RSA:-0}" == 0 &&
+    "${DUALMIND_CI_ANDROID_RSA_EXPO:-0}" == 0 ]] || exit 2
+fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source="$root/tools/local-dialogue/android-loopback-qa"
 target="$root/modules/dualmind-loopback-qa"
@@ -38,3 +46,14 @@ export function getLocalTextQaRunner(): LocalTextQaRunner {
   return checkExpoLocalTextTurn;
 }
 QA_TEXT_ENTRY
+
+if [[ "${DUALMIND_ANDROID_FIELD_QA:-0}" == 1 ]]; then
+  cat > "$root/context/language-model/chatgpt-plan-field-qa-entry.ts" <<'FIELD_QA_ENTRY'
+import { checkExpoFieldRsaCatalog } from "../../tools/local-dialogue/expo-field-rsa-catalog-qa";
+import type { LocalTextQaRunner } from "./chatgpt-plan-text-qa-entry";
+
+export function getFieldQaRunner(): LocalTextQaRunner {
+  return checkExpoFieldRsaCatalog;
+}
+FIELD_QA_ENTRY
+fi

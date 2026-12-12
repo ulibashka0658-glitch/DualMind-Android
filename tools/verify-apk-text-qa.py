@@ -38,7 +38,7 @@ def verify_native_observer(archive, expected):
         raise ValueError(f"Native React observer mismatch: expected={int(expected)}, present={int(found)}")
 
 
-def verify(apk, qa, transport=False, button=False, continuity=False, rsa_expo=False):
+def verify(apk, qa, transport=False, button=False, continuity=False, rsa_expo=False, field=False):
     with zipfile.ZipFile(apk) as archive:
         bundles = [info for info in archive.infolist() if info.filename == BUNDLE]
         if len(bundles) != 1 or not 1 <= bundles[0].file_size <= MAX_BUNDLE:
@@ -62,26 +62,30 @@ def verify(apk, qa, transport=False, button=False, continuity=False, rsa_expo=Fa
     rsa_staged = any(rsa_entry.encode(encoding) in bundle for encoding in ("ascii", "utf-16le"))
     if rsa_staged != rsa_expo or (rsa_expo and (not continuity or button or not transport or not qa)):
         raise ValueError(f"Isolated Expo RSA entry mismatch: expected={int(rsa_expo)}, present={int(rsa_staged)}")
+    field_entry = "DUALMIND_ANDROID_FIELD_QA_V1 refused"
+    field_staged = any(field_entry.encode(encoding) in bundle for encoding in ("ascii", "utf-16le"))
+    if field_staged != field or (field and (not qa or transport or button or continuity or rsa_expo)):
+        raise ValueError(f"Android field QA entry mismatch: expected={int(field)}, present={int(field_staged)}")
     for index, literal in enumerate(CATALOG_LITERALS, start=1):
         staged_literal = any(literal.encode(encoding) in bundle for encoding in ("ascii", "utf-16le"))
-        if staged_literal != rsa_expo:
-            raise ValueError(f"Catalog fixture mismatch: marker={index}, expected={int(rsa_expo)}, present={int(staged_literal)}")
+        if staged_literal != (rsa_expo or field):
+            raise ValueError(f"Catalog fixture mismatch: marker={index}, expected={int(rsa_expo or field)}, present={int(staged_literal)}")
     found = any(marker in bundle for marker in MARKERS)
     if found != (qa and not rsa_expo):
         raise ValueError(f"Local text fixture endpoint mismatch: QA={int(qa)}, present={int(found)}")
 
 
 def main():
-    if len(sys.argv) not in (3, 4, 5, 6, 7) or any(flag not in ("0", "1") for flag in sys.argv[2:]):
-        sys.exit("Usage: verify-apk-text-qa.py APK QA_0_OR_1 [TRANSPORT_0_OR_1 [BUTTON_0_OR_1 [CONTINUITY_0_OR_1 [RSA_EXPO_0_OR_1]]]]")
+    if len(sys.argv) not in (3, 4, 5, 6, 7, 8) or any(flag not in ("0", "1") for flag in sys.argv[2:]):
+        sys.exit("Usage: verify-apk-text-qa.py APK QA_0_OR_1 [TRANSPORT_0_OR_1 [BUTTON_0_OR_1 [CONTINUITY_0_OR_1 [RSA_EXPO_0_OR_1 [FIELD_0_OR_1]]]]]")
     qa = sys.argv[2] == "1"
     try:
         verify(sys.argv[1], qa, len(sys.argv) >= 4 and sys.argv[3] == "1",
                len(sys.argv) >= 5 and sys.argv[4] == "1", len(sys.argv) >= 6 and sys.argv[5] == "1",
-               len(sys.argv) == 7 and sys.argv[6] == "1")
+               len(sys.argv) >= 7 and sys.argv[6] == "1", len(sys.argv) >= 8 and sys.argv[7] == "1")
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         sys.exit(str(error))
-    print(f"APK fixture isolation verified: QA={int(qa)}, RSA Expo={int(len(sys.argv) == 7 and sys.argv[6] == '1')}")
+    print(f"APK fixture isolation verified: QA={int(qa)}, RSA Expo={int(len(sys.argv) >= 7 and sys.argv[6] == '1')}; field={int(len(sys.argv) >= 8 and sys.argv[7] == '1')}")
 
 
 if __name__ == "__main__":

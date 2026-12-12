@@ -129,3 +129,26 @@ class VerifyApkTextQaTest(unittest.TestCase):
                 apk = self.make_apk(Path(work), [(BUNDLE, b"normal")], dexes=dexes)
                 with self.assertRaisesRegex(ValueError, "Expected distinct bounded"):
                     verify(apk, False)
+
+    def test_field_profile_requires_marker_catalog_and_no_emulator_entry(self):
+        with tempfile.TemporaryDirectory() as work:
+            for encoding in ("ascii", "utf-16le"):
+                with self.subTest(encoding=encoding):
+                    marker = "DUALMIND_ANDROID_FIELD_QA_V1 refused".encode(encoding)
+                    fixture = ENDPOINT + marker + SLUG + GRANT
+                    apk = self.make_apk(Path(work), [(BUNDLE, fixture)])
+                    verify(apk, True, field=True)
+                    for qa in (False, True):
+                        with self.assertRaisesRegex(ValueError, "field QA entry mismatch"):
+                            verify(apk, qa)
+                    for missing in (marker, SLUG, GRANT):
+                        apk = self.make_apk(Path(work), [(BUNDLE, fixture.replace(missing, b""))])
+                        with self.assertRaisesRegex(ValueError, "mismatch"):
+                            verify(apk, True, field=True)
+                    transport = b"DUALMIND_CI_EXPO_TRANSPORT_V1"
+                    apk = self.make_apk(Path(work), [(BUNDLE, fixture + transport)])
+                    with self.assertRaisesRegex(ValueError, "field QA entry mismatch"):
+                        verify(apk, True, transport=True, field=True)
+                    apk = self.make_apk(Path(work), [(BUNDLE, fixture)], dexes=[("classes.dex", DEX + TAG)])
+                    with self.assertRaisesRegex(ValueError, "Native React observer mismatch"):
+                        verify(apk, True, field=True)

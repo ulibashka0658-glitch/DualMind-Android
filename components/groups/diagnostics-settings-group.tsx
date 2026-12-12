@@ -1,7 +1,8 @@
 import LocalTextQaButton from "./local-text-qa-button";
 import { useUiLanguage, translateUi } from "@/context/ui-language";
 import { useLLM, useSystem } from "@/context";
-import { getLocalTextQaRunner } from "@/context/language-model/chatgpt-plan-text-qa-entry";
+import { getFieldQaRunner } from "@/context/language-model/chatgpt-plan-field-qa-entry";
+import { getLocalTextQaRunner, type LocalTextQaRunner } from "@/context/language-model/chatgpt-plan-text-qa-entry";
 import { isExpoLoopbackDiagnosticEnabled } from "@/context/language-model/expo-loopback-availability";
 import * as Application from "expo-application";
 import { requireOptionalNativeModule } from "expo";
@@ -46,6 +47,7 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
   const browserCheckEnabled = Application.applicationId === "com.danemadsen.maid.qa";
   const ledgerCheckEnabled = Platform.OS === "android" && browserCheckEnabled;
   const localTextQa = ledgerCheckEnabled ? getLocalTextQaRunner() : null;
+  const fieldQa = ledgerCheckEnabled ? getFieldQaRunner() : null;
   const ledgerPresentation = useRef(0);
   const localBrowserOwner = useRef<object>({});
   const callbackAbort = useRef<AbortController | null>(null);
@@ -282,8 +284,8 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
     }
   };
 
-  const runLocalTextQa = async () => {
-    if (!localTextQa || !callbackScreenFocused.current || sharing.current || localBrowser.current ||
+  const runLocalTextQa = async (runner: LocalTextQaRunner | null, kind: "text" | "field") => {
+    if (!runner || !callbackScreenFocused.current || sharing.current || localBrowser.current ||
         AppState.currentState !== "active") return;
     const owner = localBrowserOwner.current;
     const presentation = ledgerPresentation.current;
@@ -293,13 +295,18 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
       callbackScreenFocused.current && ledgerPresentation.current === presentation && AppState.currentState === "active";
     sharing.current = true;
     setBusy(true);
+    const field = kind === "field";
+    const title = field ? t("Две реплики без сети", "Two turns offline") : t("Локальный текстовый тест", "Local text check");
     try {
-      await localTextQa(abort.signal);
-      if (canPresent()) Alert.alert(t("Локальный текстовый тест", "Local text check"),
-        t("Тестовый ответ принят. Вход не выполнялся.", "Synthetic response received. No sign-in attempted."));
+      await runner(abort.signal);
+      if (canPresent()) Alert.alert(title, field
+        ? t("Две тестовые реплики передали контекст. Сеть и аккаунт не использовались.",
+          "Two synthetic turns carried context. No network or account was used.")
+        : t("Тестовый ответ принят. Вход не выполнялся.", "Synthetic response received. No sign-in attempted."));
     } catch {
-      if (canPresent()) Alert.alert(t("Локальный текстовый тест", "Local text check"),
-        t("Проверка не выполнена. Проверьте локальный стенд.", "Check failed. Verify the local fixture."));
+      if (canPresent()) Alert.alert(title, field
+        ? t("Офлайн-проверка не прошла.", "The offline check failed.")
+        : t("Проверка не выполнена. Проверьте локальный стенд.", "Check failed. Verify the local fixture."));
     } finally {
       if (callbackAbort.current === abort) callbackAbort.current = null;
       if (localBrowserOwner.current === owner) {
@@ -615,10 +622,16 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
             <LocalTextQaButton
               label={t("Локальный текстовый тест", "Local text check")}
               disabled={busy || localBrowserPending}
-              onPress={runLocalTextQa}
+              onPress={() => runLocalTextQa(localTextQa, "text")}
               buttonStyle={styles.button}
               labelStyle={styles.buttonText}
             />
+          )}
+          {fieldQa && (
+            <Pressable accessibilityRole="button" disabled={busy || localBrowserPending}
+              onPress={() => void runLocalTextQa(fieldQa, "field")} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Две реплики без сети", "Two turns offline")}</Text>
+            </Pressable>
           )}
           {ledgerCheckEnabled && (
             <Pressable accessibilityRole="button" disabled={busy} onPress={runLedgerCheck} style={styles.button}>

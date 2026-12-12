@@ -15,6 +15,12 @@ jest.mock("@/context/language-model/chatgpt-plan-text-qa-entry", () => ({
   getLocalTextQaRunner: () => mockTextQaAvailable ? mockRunTextQa : null,
 }));
 
+let mockFieldQaAvailable = false;
+const mockRunFieldQa = jest.fn<Promise<void>, [AbortSignal]>();
+jest.mock("@/context/language-model/chatgpt-plan-field-qa-entry", () => ({
+  getFieldQaRunner: () => mockFieldQaAvailable ? mockRunFieldQa : null,
+}));
+
 const mockSetModel = jest.fn();
 const mockStop = jest.fn(async () => {});
 let mockBusy = false;
@@ -38,7 +44,7 @@ jest.mock("@/utilities/logger", () => ({
   subscribeLogs: () => () => {},
 }));
 
-afterEach(() => { jest.restoreAllMocks(); mockSetModel.mockClear(); mockStop.mockClear(); mockBusy = false; mockModelKey = "actual-model"; mockApplicationId = undefined; mockTextQaAvailable = false; mockRunTextQa.mockReset(); });
+afterEach(() => { jest.restoreAllMocks(); mockSetModel.mockClear(); mockStop.mockClear(); mockBusy = false; mockModelKey = "actual-model"; mockApplicationId = undefined; mockTextQaAvailable = false; mockRunTextQa.mockReset(); mockFieldQaAvailable = false; mockRunFieldQa.mockReset(); });
 
 test.each(["allow", "cancel", "dismiss"] as const)("consent UI: %s", async choice => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
@@ -313,4 +319,31 @@ test.each(["blur", "background", "collapse"] as const)("local text QA suppresses
     if (currentState) Object.defineProperty(AppState, "currentState", currentState);
     else Reflect.deleteProperty(AppState, "currentState");
   }
+});
+
+test.each(["ordinary APK", "QA without field staging"] as const)("offline field button is hidden in %s", variant => {
+  mockApplicationId = variant === "ordinary APK" ? "com.danemadsen.maid" : "com.danemadsen.maid.qa";
+  mockFieldQaAvailable = variant === "ordinary APK";
+  jest.replaceProperty(Platform, "OS", "android");
+  const screen = render(<DiagnosticsSettingsGroup screenFocused />);
+  fireEvent.press(screen.getByText("Expand"));
+  expect(screen.queryByText("Two turns offline")).toBeNull();
+  expect(mockRunFieldQa).not.toHaveBeenCalled();
+});
+
+test("field QA runs only after a tap and reports synthetic success", async () => {
+  mockApplicationId = "com.danemadsen.maid.qa";
+  mockFieldQaAvailable = true;
+  jest.replaceProperty(Platform, "OS", "android");
+  jest.replaceProperty(AppState, "currentState", "active");
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  mockRunFieldQa.mockResolvedValueOnce(undefined);
+  const screen = render(<DiagnosticsSettingsGroup screenFocused />);
+  fireEvent.press(screen.getByText("Expand"));
+  expect(mockRunFieldQa).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByText("Two turns offline"));
+  await waitFor(() => expect(alert).toHaveBeenCalledWith(
+    "Two turns offline", "Two synthetic turns carried context. No network or account was used."));
+  expect(mockRunFieldQa).toHaveBeenCalledTimes(1);
+  expect(mockRunTextQa).not.toHaveBeenCalled();
 });
