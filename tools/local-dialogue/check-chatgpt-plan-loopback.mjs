@@ -1184,12 +1184,86 @@ test("refresh, expiry or redirect cannot return a stale text reply", async () =>
     opened++;
     now = 120;
     return offlineTextResponse("expired");
-  }, caller.signal), /response unavailable/);
+  }, caller.signal), /request cancelled/);
   await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, async () => {
     opened++;
     return offlineTextResponse("not sent");
   }, caller.signal), /authorization unavailable/);
   assert.equal(opened, 4);
+  session.revoke();
+});
+
+test("a grant observed expired by a text operation never returns after clock rollback", async () => {
+  let now = 100;
+  const session = createChatGptPlanCatalogSession();
+  const flow = await makePlanSessionFixture({
+    tokenUrl: tokenEndpoint, tokenFields: grantFields, nowSeconds: () => now,
+  });
+  await grantSignIn(session, flow);
+  await session.loadAuthorizedCatalog(async () => grantResponse());
+  const caller = new AbortController().signal;
+  now = 120;
+  let opens = 0;
+  const text = async () => {
+    opens++;
+    return offlineTextResponse("expired grant");
+  };
+  await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, text, caller), /authorization unavailable/);
+  now = 119;
+  await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, text, caller), /authorization unavailable/);
+  await assert.rejects(session.loadAuthorizedCatalog(async () => {
+    opens++;
+    return grantResponse();
+  }), /plan access unavailable/);
+  assert.equal(opens, 0);
+  session.revoke();
+});
+
+test("a grant that expires while reading the catalog is not reused after clock rollback", async () => {
+  let now = 100;
+  const session = createChatGptPlanCatalogSession();
+  const flow = await makePlanSessionFixture({
+    tokenUrl: tokenEndpoint, tokenFields: grantFields, nowSeconds: () => now,
+  });
+  await grantSignIn(session, flow);
+  await assert.rejects(session.loadAuthorizedCatalog(async () => {
+    const model = grantResponse();
+    now = 120;
+    return model;
+  }), /catalog cancelled/);
+  now = 119;
+  let opens = 0;
+  await assert.rejects(session.loadAuthorizedCatalog(async () => {
+    opens++;
+    return grantResponse();
+  }), /plan access unavailable/);
+  assert.equal(opens, 0);
+  session.revoke();
+});
+
+test("the pending text grant deadline discards credentials before abort listeners run", { timeout: 2000 }, async () => {
+  let now = 100;
+  const session = createChatGptPlanCatalogSession();
+  const flow = await makePlanSessionFixture({
+    tokenUrl: tokenEndpoint, tokenFields: grantFields, nowSeconds: () => now,
+  });
+  await grantSignIn(session, flow);
+  await session.loadAuthorizedCatalog(async () => grantResponse());
+  now = 119.95;
+  let probe;
+  const opener = async (_url, init) => {
+    now = 119; // The already-armed deadline must not depend on a later clock reading.
+    init.signal.addEventListener("abort", () => {
+      probe = assert.rejects(session.loadAuthorizedCatalog(async () => {
+        assert.fail("expired credential reached a transport");
+      }), /plan access unavailable/);
+    }, { once: true });
+    return new Promise(() => {});
+  };
+  await assert.rejects(session.exchangeAuthorizedText(authorizedTurn, opener,
+    new AbortController().signal), /request cancelled/);
+  assert.ok(probe, "request adapter never saw the cancellation");
+  await probe;
   session.revoke();
 });
 

@@ -47,6 +47,17 @@ export function createChatGptPlanCatalogSession() {
     session.allowedModels = undefined;
     active?.abort();
   };
+  const discardAccess = (session: Session, grant: PlanAccess) => {
+    if (session.access !== grant) return;
+    // Remove the exact grant before abort listeners can reenter. A clock
+    // adjustment must never revive credentials observed at their deadline.
+    session.access = undefined;
+    session.nowSeconds = undefined;
+    invalidateText(session);
+  };
+  const observeExpiry = (session: Session, grant: PlanAccess, now: number) => {
+    if (Number.isFinite(now) && now >= grant.expiresAtSeconds) discardAccess(session, grant);
+  };
   const close = (session: Session) => {
     if (current === session) current = null;
     session.consent.removeEventListener("abort", session.onRevoke);
@@ -125,7 +136,8 @@ export function createChatGptPlanCatalogSession() {
     loadCatalog,
     async loadAuthorizedCatalog(request: ModelRequest, signal?: AbortSignal) {
       const session = current;
-      if (!session?.access || !session.nowSeconds) throw new Error("ChatGPT plan access unavailable");
+      const grant = session?.access;
+      if (!session || !grant || !session.nowSeconds) throw new Error("ChatGPT plan access unavailable");
       const nowSeconds = session.nowSeconds;
       const version = ++session.catalogVersion;
       invalidateText(session);
@@ -135,23 +147,21 @@ export function createChatGptPlanCatalogSession() {
       const transport = createChatGptPlanModelTransport({
         nowSeconds() {
           const now = nowSeconds();
-          if (session.access && Number.isFinite(now) && now >= session.access.expiresAtSeconds) {
-            session.access = undefined;
-            session.nowSeconds = undefined;
-          }
+          observeExpiry(session, grant, now);
           return now;
         },
         request,
         async readVerifiedCredential(identity, operation) {
           if (current !== session || session.consent.aborted || operation.aborted ||
-              session.identity !== identity || !session.access) return null;
-          return { identity, ...session.access };
+              session.identity !== identity || session.access !== grant) return null;
+          return { identity, ...grant };
         },
       });
       const models = await loadCatalog(transport, signal);
       const now = nowSeconds();
+      observeExpiry(session, grant, now);
       if (current !== session || session.consent.aborted || signal?.aborted || version !== session.catalogVersion ||
-          !session.access || !Number.isFinite(now) || now < 0 || now >= session.access.expiresAtSeconds) {
+          session.access !== grant || !Number.isFinite(now) || now < 0 || now >= grant.expiresAtSeconds) {
         throw new Error("ChatGPT model catalog cancelled");
       }
       session.allowedModels = new Set(models.map(model => model.slug));
@@ -177,6 +187,7 @@ export function createChatGptPlanCatalogSession() {
       const operation = new AbortController();
       const checkCurrent = () => {
         const now = nowSeconds();
+        observeExpiry(session, grant, now);
         if (current !== session || session.activeText !== operation || session.consent.aborted ||
             caller.aborted || operation.signal.aborted || session.access !== grant ||
             !session.allowedModels?.has(model) || !Number.isFinite(now) || now < 0 || now >= grant.expiresAtSeconds) {
@@ -192,7 +203,9 @@ export function createChatGptPlanCatalogSession() {
         const authorizationBudgetMs = (grant.expiresAtSeconds - checkCurrent()) * 1_000;
         // The text reader already enforces a 60-second timeout; use a shorter
         // timer only if this grant expires before that timeout.
-        if (authorizationBudgetMs <= 60_000) timer = setTimeout(abort, Math.max(1, Math.ceil(authorizationBudgetMs)));
+        if (authorizationBudgetMs <= 60_000) {
+          timer = setTimeout(() => discardAccess(session, grant), Math.max(1, Math.ceil(authorizationBudgetMs)));
+        }
         const text = await exchangeChatGptPlanTextTurn({
           model, messages: input.messages, grantedScopes: grant.scopes, requireServerOutputCap: false,
         }, async (body, signal) => {
