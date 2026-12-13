@@ -28,6 +28,12 @@ jobs:
           java -cp "$classes" LoopbackTabVisibilitySmoke
           java -cp "$classes" ChatGptPlanRsaVerifierSmoke
           echo "PASS: built-in JVM RS256 verification accepts only the matching signed fixture"
+      - name: Check JVM model import guard
+        run: |
+          classes="$(mktemp -d)"
+          javac --release 11 -d "$classes" \
+            native/dualmind-download/GgufImportGuard.java tools/local-dialogue/GgufImportGuardSmoke.java
+          java -cp "$classes" com.danemadsen.maid.download.GgufImportGuardSmoke
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:

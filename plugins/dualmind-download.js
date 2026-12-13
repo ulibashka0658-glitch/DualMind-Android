@@ -18,7 +18,7 @@ module.exports = function withDualMindDownload(config) {
     const source = path.join(config.modRequest.projectRoot, "native", "dualmind-download");
     const destination = path.join(config.modRequest.platformProjectRoot, "app", "src", "main", "java", "com", "danemadsen", "maid", "download");
     fs.mkdirSync(destination, { recursive: true });
-    for (const filename of ["ModelDownloadStore.kt", "ModelDownloadModule.kt"]) {
+    for (const filename of ["ModelDownloadStore.kt", "ModelDownloadModule.kt", "GgufImportGuard.java"]) {
       fs.copyFileSync(path.join(source, filename), path.join(destination, filename));
     }
     return config;
