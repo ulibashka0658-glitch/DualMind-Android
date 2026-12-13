@@ -94,8 +94,9 @@ it("forgets the exact completed job before deleting its file, and does not resto
   expect(mockImport).not.toHaveBeenCalled();
 }, 15_000); // Includes the suite's cold React Native render and a remount.
 
-it("leaves the model file and mapping intact if Android refuses to forget the job", async () => {
-  mockCancel.mockResolvedValue(false);
+it.each(["false", "rejection"] as const)("leaves the file and mapping intact if native removal returns %s", async outcome => {
+  if (outcome === "false") mockCancel.mockResolvedValue(false);
+  else mockCancel.mockRejectedValue(new Error("Android download still present"));
   jest.spyOn(console, "error").mockImplementation(() => {});
   const messages = jest.spyOn(Alert, "alert").mockImplementation(() => {});
   render(<Harness downloaded />);

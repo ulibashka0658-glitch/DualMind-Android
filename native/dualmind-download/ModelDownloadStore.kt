@@ -113,7 +113,15 @@ class ModelDownloadStore(private val context: Context) {
     @Synchronized
     fun cancel(key: String) {
         val id = prefs.getLong(key, -1L)
-        if (id >= 0) manager.remove(id)
+        if (id >= 0) {
+            manager.remove(id)
+            // Treat a missing row as an idempotent success, not an unavailable query.
+            // Keep the identifier on an unconfirmed removal so JS won't erase local files.
+            val remaining = checkNotNull(manager.query(DownloadManager.Query().setFilterById(id))) {
+                "Could not confirm removal of Android download"
+            }
+            remaining.use { check(!it.moveToFirst()) { "Android download still present" } }
+        }
         check(prefs.edit().remove(key).commit())
     }
 }
