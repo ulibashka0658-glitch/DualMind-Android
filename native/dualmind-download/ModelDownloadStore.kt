@@ -23,7 +23,7 @@ class ModelDownloadStore(private val context: Context) {
         if (previous >= 0) {
             val existing = query(previous)
             if (existing != null && existing.status != DownloadManager.STATUS_FAILED) return previous
-            if (existing != null) manager.remove(previous)
+            if (existing != null) removeAndVerify(previous)
             check(prefs.edit().remove(key).commit()) { "Could not clear failed download identifier" }
         }
         val directory = requireNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS))
@@ -44,8 +44,13 @@ class ModelDownloadStore(private val context: Context) {
         return id
     }
 
+    private fun queryRow(id: Long) =
+        checkNotNull(manager.query(DownloadManager.Query().setFilterById(id))) {
+            "Android download status unavailable"
+        }
+
     fun query(id: Long): Snapshot? =
-        manager.query(DownloadManager.Query().setFilterById(id))?.use { cursor ->
+        queryRow(id).use { cursor ->
             if (!cursor.moveToFirst()) null else Snapshot(
                 id,
                 cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
@@ -110,18 +115,16 @@ class ModelDownloadStore(private val context: Context) {
         (value as? Long)?.let { key to it }
     }.toMap()
 
+    private fun removeAndVerify(id: Long) {
+        manager.remove(id)
+        // No cursor means no evidence. Keep the saved ID unless the row is absent.
+        queryRow(id).use { check(!it.moveToFirst()) { "Android download still present" } }
+    }
+
     @Synchronized
     fun cancel(key: String) {
         val id = prefs.getLong(key, -1L)
-        if (id >= 0) {
-            manager.remove(id)
-            // Treat a missing row as an idempotent success, not an unavailable query.
-            // Keep the identifier on an unconfirmed removal so JS won't erase local files.
-            val remaining = checkNotNull(manager.query(DownloadManager.Query().setFilterById(id))) {
-                "Could not confirm removal of Android download"
-            }
-            remaining.use { check(!it.moveToFirst()) { "Android download still present" } }
-        }
+        if (id >= 0) removeAndVerify(id)
         check(prefs.edit().remove(key).commit())
     }
 }

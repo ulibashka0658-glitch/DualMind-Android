@@ -157,3 +157,16 @@ it("registers the downloaded file without overwriting a selection made during th
   expect(mockSelectModel).not.toHaveBeenCalled();
   expect(mockSelectProjector).not.toHaveBeenCalled();
 });
+
+it("does not enqueue or import a replacement if the saved download status cannot be read", async () => {
+  const error = new Error("Android download status unavailable");
+  mockQuery.mockRejectedValueOnce(error);
+  const log = jest.spyOn(console, "error").mockImplementation(() => {});
+  render(<Harness />);
+  await waitFor(() => expect(log).toHaveBeenCalledWith("Download restoration failed:", error));
+  expect(mockQuery).toHaveBeenCalledTimes(1);
+  expect(mockQuery).toHaveBeenCalledWith(key);
+  expect(mockEnqueue).not.toHaveBeenCalled();
+  expect(mockImport).not.toHaveBeenCalled();
+  expect(mockSelectModel).not.toHaveBeenCalled();
+});
