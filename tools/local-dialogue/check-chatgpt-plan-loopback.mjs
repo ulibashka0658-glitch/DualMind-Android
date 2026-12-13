@@ -1797,7 +1797,7 @@ test("foreground consent aborts after bind while storage is pending and never pu
 
 const { createMockBrowserHandoff } = await import("./mock-chatgpt-browser-handoff.mjs");
 
-async function browserHandoffFixture(seed = 10) {
+async function browserHandoffFixture(seed = 10, tabAdapter) {
   let time = 10_000, closed = 0, calls = 0, attempts = 0;
   let acknowledge, scheduled, adapterError;
   const now = () => time;
@@ -1830,6 +1830,7 @@ async function browserHandoffFixture(seed = 10) {
       assert.equal(url, attempt.authorizationUrl);
       if (adapterError) throw adapterError;
       acknowledge = acknowledgeOpen;
+      tabAdapter?.(acknowledgeOpen);
     },
   });
   const params = new URL(attempt.authorizationUrl).searchParams;
@@ -1952,4 +1953,72 @@ test("mock browser handoff closes after an accepted denial without permitting a 
     assert.equal(f.control.receiveCallback(f.callback), undefined);
     assert.deepEqual(f.counts(), { calls: 1, closed: 1, attempts: 1 });
   } finally { f.control.cancel(); }
+});
+
+
+// Model the AndroidX events as test data only. Neither an Intent dispatch,
+// navigation, nor hiding a tab is an authenticated OAuth callback.
+const TAB_SHOWN = 5, TAB_HIDDEN = 6, NAVIGATION_STARTED = 1;
+
+function syntheticCustomTabs() {
+  let onNavigation;
+  let dispatched = 0;
+  return {
+    dispatch(acknowledge) {
+      dispatched++;
+      onNavigation = event => {
+        if (event === TAB_SHOWN) acknowledge(true);
+      };
+    },
+    emit(event) { onNavigation?.(event); },
+    count() { return dispatched; },
+  };
+}
+
+test("AndroidX fixture: dispatch, navigation and foreground do not stand in for tab visibility", async () => {
+  const tabs = syntheticCustomTabs();
+  const f = await browserHandoffFixture(10, tabs.dispatch);
+  const c = f.control;
+  try {
+    f.activate();
+    assert.equal(c.openFromPress(), true);
+    assert.equal(tabs.count(), 1);
+    c.setAppActive(false);
+    tabs.emit(NAVIGATION_STARTED);
+    c.setAppActive(true);
+    assert.equal(c.receiveCallback(f.callback), undefined);
+    tabs.emit(TAB_HIDDEN);
+    assert.equal(c.receiveCallback(f.callback), undefined);
+    assert.deepEqual(f.counts(), { calls: 1, closed: 0, attempts: 0 });
+    tabs.emit(TAB_SHOWN);
+    tabs.emit(TAB_SHOWN);
+    tabs.emit(TAB_HIDDEN); // Hidden alone is not proof of dismissal.
+    assert.equal(c.receiveCallback(f.callback)?.callback.kind, "registration-candidate");
+    assert.equal(c.receiveCallback(f.callback), undefined);
+    assert.deepEqual(f.counts(), { calls: 1, closed: 1, attempts: 1 });
+  } finally { c.cancel(); }
+});
+
+test("AndroidX fixture: visibility from an old tab cannot open a newer attempt", async () => {
+  const oldTabs = syntheticCustomTabs(), freshTabs = syntheticCustomTabs();
+  const old = await browserHandoffFixture(10, oldTabs.dispatch);
+  const fresh = await browserHandoffFixture(20, freshTabs.dispatch);
+  try {
+    old.activate();
+    assert.equal(old.control.openFromPress(), true);
+    old.control.setRouteFocused(false);
+    fresh.activate();
+    assert.equal(fresh.control.openFromPress(), true);
+    oldTabs.emit(TAB_SHOWN);
+    assert.equal(old.control.receiveCallback(old.callback), undefined);
+    assert.equal(fresh.control.receiveCallback(fresh.callback), undefined);
+    freshTabs.emit(TAB_SHOWN);
+    assert.equal(fresh.control.receiveCallback(old.callback), undefined);
+    assert.equal(fresh.control.receiveCallback(fresh.callback)?.callback.kind, "registration-candidate");
+    assert.deepEqual(old.counts(), { calls: 1, closed: 1, attempts: 0 });
+    assert.deepEqual(fresh.counts(), { calls: 1, closed: 1, attempts: 2 });
+  } finally {
+    old.control.cancel();
+    fresh.control.cancel();
+  }
 });
