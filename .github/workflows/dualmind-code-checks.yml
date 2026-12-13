@@ -34,6 +34,8 @@ jobs:
           cache: yarn
       - name: Check SQLite sign-in ledger
         run: node --experimental-strip-types --test tools/local-dialogue/check-chatgpt-identity-ledger.mjs
+      - name: Check archive persistence over SQLite
+        run: node --experimental-strip-types --test tools/local-dialogue/check-chat-archive-storage.mjs
       - name: Install dependencies
         run: yarn install --frozen-lockfile --non-interactive
       - name: Check TypeScript
