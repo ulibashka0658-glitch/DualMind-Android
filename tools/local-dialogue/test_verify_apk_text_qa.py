@@ -14,6 +14,7 @@ RSA = b"DUALMIND_CI_ANDROID_RSA_EXPO_V1"
 SLUG = b"fixture:android-rsa"
 GRANT = b"dualmind.synthetic.grant"
 CONSENT = b"Offline consent preflight fixture mismatch"
+SECURE_STORE = b"Isolated SecureStore fixture mismatch"
 DEX = b"dex\n035\x00"
 TAG = b"\x0cDualMindQaRn\x00"
 
@@ -85,7 +86,7 @@ class VerifyApkTextQaTest(unittest.TestCase):
     def test_rsa_bundle_has_only_the_network_free_entry(self):
         with tempfile.TemporaryDirectory() as work:
             for encoding in ("ascii", "utf-16le"):
-                literals = b"\x01".join(word.decode().encode(encoding) for word in (SLUG, GRANT, CONSENT))
+                literals = b"\x01".join(word.decode().encode(encoding) for word in (SLUG, GRANT, CONSENT, SECURE_STORE))
                 signed_fixture = RSA + b"\x01" + literals
                 qa_dexes = [("classes.dex", DEX), ("classes2.dex", DEX + TAG)]
                 apk = self.make_apk(Path(work), [(BUNDLE, signed_fixture)], dexes=qa_dexes)
@@ -96,6 +97,17 @@ class VerifyApkTextQaTest(unittest.TestCase):
                     apk = self.make_apk(Path(work), [(BUNDLE, signed_fixture + forbidden)], dexes=qa_dexes)
                     with self.assertRaisesRegex(ValueError, "mismatch"):
                         verify(apk, True, True, False, True, True)
+
+    def test_secure_store_marker_required_in_rsa_and_forbidden_in_other_bundles(self):
+        with tempfile.TemporaryDirectory() as work:
+            apk = self.make_apk(Path(work), [(BUNDLE, RSA + SLUG + GRANT + CONSENT)],
+                                dexes=[("classes.dex", DEX + TAG)])
+            with self.assertRaisesRegex(ValueError, "SecureStore fixture mismatch"):
+                verify(apk, True, True, False, True, True)
+            for bundle, qa in [(SECURE_STORE, False), (ENDPOINT + SECURE_STORE, True)]:
+                apk = self.make_apk(Path(work), [(BUNDLE, bundle)])
+                with self.assertRaisesRegex(ValueError, "SecureStore fixture mismatch"):
+                    verify(apk, qa)
 
     def test_missing_and_leaked_catalog_literals_fail_independently_of_entry(self):
         with tempfile.TemporaryDirectory() as work:

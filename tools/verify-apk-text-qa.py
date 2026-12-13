@@ -74,6 +74,10 @@ def verify(apk, qa, transport=False, button=False, continuity=False, rsa_expo=Fa
     consent_staged = any(consent_marker.encode(encoding) in bundle for encoding in ("ascii", "utf-16le"))
     if consent_staged != (rsa_expo or field):
         raise ValueError(f"Consent preflight fixture mismatch: expected={int(rsa_expo or field)}, present={int(consent_staged)}")
+    secure_store_marker = "Isolated SecureStore fixture mismatch"
+    secure_store_staged = any(secure_store_marker.encode(encoding) in bundle for encoding in ("ascii", "utf-16le"))
+    if secure_store_staged != rsa_expo:
+        raise ValueError(f"SecureStore fixture mismatch: expected={int(rsa_expo)}, present={int(secure_store_staged)}")
     found = any(marker in bundle for marker in MARKERS)
     if found != (qa and not rsa_expo):
         raise ValueError(f"Local text fixture endpoint mismatch: QA={int(qa)}, present={int(found)}")

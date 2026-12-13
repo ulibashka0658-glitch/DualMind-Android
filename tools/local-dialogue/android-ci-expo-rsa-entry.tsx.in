@@ -42,7 +42,35 @@ async function verifyFixture(signal: AbortSignal) {
   const { checkLocalConsentPreflight } = await import("./tools/local-dialogue/expo-rsa-consent-qa");
   if (signal.aborted) return;
   await checkLocalConsentPreflight(signal);
-  if (!signal.aborted) mark("consent-preflight-verified");
+  if (signal.aborted) return;
+  mark("consent-preflight-verified");
+  await checkIsolatedSecureStore(signal, randomUUID);
+  if (!signal.aborted) mark("secure-store-verified");
+}
+
+async function checkIsolatedSecureStore(signal: AbortSignal, randomUUID: () => string) {
+  const store = await import("expo-secure-store");
+  const { createChatGptPlanHostIdLoader } = await import("./context/language-model/chatgpt-plan-host-id");
+  if (signal.aborted) return;
+  // This guarded emulator entry never reads the app's installation or account key.
+  const key = "dualmind.qa.secure-store." + randomUUID();
+  const options = { keychainAccessible: store.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+  const read = () => store.getItemAsync(key, options);
+  const mismatch = () => new Error("Isolated SecureStore fixture mismatch");
+  if (!await store.isAvailableAsync() || await read() !== null) throw mismatch();
+  if (signal.aborted) return;
+  const adapter = { read, write: (value: string) => store.setItemAsync(key, value, options), randomUUID };
+  try {
+    const initial = await createChatGptPlanHostIdLoader(adapter)();
+    const reloaded = await createChatGptPlanHostIdLoader({
+      ...adapter,
+      write: async () => { throw mismatch(); },
+    })();
+    if (reloaded !== initial || await read() !== initial) throw mismatch();
+  } finally {
+    await store.deleteItemAsync(key, options);
+    if (await read() !== null) throw mismatch();
+  }
 }
 
 const startFixture = createLocalRsaDispatch(verifyFixture, mark);
