@@ -43,6 +43,32 @@ class PhoneGuardTest(unittest.TestCase):
         self.assertEqual(state(AWAKE, QA_WINDOW.replace(".maid.qa", ".maid"), check_idle=True), "qa-not-focused")
         self.assertEqual(state(AWAKE, "", check_idle=True), "qa-not-focused")
 
+    def test_phone_requires_exactly_one_owner_main_activity(self):
+        full = QA_WINDOW.replace("/.MainActivity", "/com.danemadsen.maid.qa.MainActivity")
+        self.assertEqual(state(AWAKE, full, check_idle=True), "ready")
+        other = QA_WINDOW.replace(".maid.qa", ".maid")
+        rejected = (
+            QA_WINDOW.replace(".MainActivity", ".MainActivityProxy"),
+            QA_WINDOW.replace("u0", "u10"),
+            QA_WINDOW + QA_WINDOW,
+            QA_WINDOW + other,
+            other + QA_WINDOW,
+            QA_WINDOW + "\n    mCurrentFocus=null\n",
+        )
+        for windows in rejected:
+            with self.subTest(windows=windows):
+                self.assertEqual(state(AWAKE, windows, check_idle=True), "qa-not-focused")
+
+    def test_rechecks_unambiguous_focus_before_every_phone_tap(self):
+        guard_globals = phone["require_phone_screen"].__globals__
+        adb = unittest.mock.Mock(side_effect=[AWAKE, QA_WINDOW, "", AWAKE, QA_WINDOW + QA_WINDOW])
+        with patch.dict(guard_globals, {"PHONE": True, "adb": adb}):
+            phone["input_event"]("tap", "10", "20")
+            with self.assertRaisesRegex(phone["PhoneUnavailable"], "qa-not-focused"):
+                phone["input_event"]("tap", "30", "40")
+        self.assertEqual([x.args for x in adb.call_args_list if x.args[:2] == ("shell", "input")],
+                         [("shell", "input", "tap", "10", "20")])
+
     def test_neither_recent_nor_unknown_interaction_counts_as_idle(self):
         for power in (AWAKE.replace("640000", "5000"), "\n  mWakefulness=Awake\n"):
             self.assertEqual(state(power, QA_WINDOW, check_idle=True), "recent-or-unknown-interaction")

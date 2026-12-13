@@ -42,8 +42,12 @@ class PhoneUnavailable(RuntimeError):
 def phone_state(power, windows, *, check_idle):
     if not re.search(r"^\s*mWakefulness=Awake\s*$", power, re.M):
         return "screen-not-awake"
-    focus = re.search(r"^\s*mCurrentFocus=Window\{[^\n]*?\su0\s+([^/\s}]+)/", windows, re.M)
-    if not focus or focus.group(1) != QA:
+    # On a physical phone, ambiguous display focus never authorizes input.
+    rows = re.findall(r"^[ \t]*mCurrentFocus[ \t]*=[^\r\n]*", windows, re.M)
+    if len(rows) != 1:
+        return "qa-not-focused"
+    focus = re.fullmatch(r"[ \t]*mCurrentFocus[ \t]*=Window\{[^\r\n]*?[ \t]u0[ \t]+([^\s}]+)\}[ \t]*", rows[0])
+    if not focus or focus[1] not in (f"{QA}/.MainActivity", f"{QA}/{QA}.MainActivity"):
         return "qa-not-focused"
     if check_idle:
         idle = re.search(r"mLastInteractivePowerHintTime=.*?\(([0-9]+) ms ago\)", power)
