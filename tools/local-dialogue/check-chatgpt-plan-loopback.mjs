@@ -1794,3 +1794,162 @@ test("foreground consent aborts after bind while storage is pending and never pu
   await held.promise;
   assert.equal(closed, 1);
 });
+
+const { createMockBrowserHandoff } = await import("./mock-chatgpt-browser-handoff.mjs");
+
+async function browserHandoffFixture(seed = 10) {
+  let time = 10_000, closed = 0, calls = 0, attempts = 0;
+  let acknowledge, scheduled, adapterError;
+  const now = () => time;
+  const deadline = now() + 180_000;
+  const attempt = await prepareBoundChatGptPlanAttempt({
+    listener: { address: "127.0.0.1", port: 43210, close: () => { closed++; } },
+    client: { kind: "register" },
+    hostId: "urn:uuid:12345678-1234-4222-8333-123456789abc",
+    signal: new AbortController().signal,
+    crypto: { random32: () => new Uint8Array(32).fill(++seed),
+      sha256: async () => new Uint8Array(32).fill(7) },
+    now,
+  });
+  const control = createMockBrowserHandoff({
+    attempt: {
+      ...attempt,
+      completeForExchange(url) {
+        attempts++;
+        return attempt.completeForExchange(url);
+      },
+    },
+    now, deadline,
+    schedule(expire, delay) {
+      assert.equal(delay, 180_000);
+      scheduled = expire;
+      return () => { scheduled = undefined; };
+    },
+    launch(url, acknowledgeOpen) {
+      calls++;
+      assert.equal(url, attempt.authorizationUrl);
+      if (adapterError) throw adapterError;
+      acknowledge = acknowledgeOpen;
+    },
+  });
+  const params = new URL(attempt.authorizationUrl).searchParams;
+  const callback = params.get("redirect_uri") + "?" + new URLSearchParams({
+    state: params.get("state"), code: "synthetic-code", client_id: "fixture-client",
+  });
+  return { control, callback, deadline,
+    activate() { control.setRouteFocused(true); control.setAppActive(true); },
+    acknowledge(opened) { acknowledge?.(opened); },
+    setTime(value) { time = value; }, expire() { time = deadline; scheduled?.(); },
+    failAdapter() { adapterError = Error("synthetic adapter details must not escape"); },
+    counts() { return { calls, closed, attempts }; },
+  };
+}
+
+test("mock browser handoff needs explicit press and open acknowledgment before accepting one callback", async () => {
+  const f = await browserHandoffFixture();
+  const c = f.control;
+  try {
+    assert.equal(c.openFromPress(), false);
+    f.activate();
+    assert.deepEqual(f.counts(), { calls: 0, closed: 0, attempts: 0 });
+    assert.equal(c.openFromPress(), true);
+    assert.equal(c.openFromPress(), false);
+    c.setAppActive(false);
+    assert.equal(c.receiveCallback(f.callback), undefined);
+    c.setAppActive(true);
+    assert.equal(c.receiveCallback(f.callback), undefined);
+    assert.deepEqual(f.counts(), { calls: 1, closed: 0, attempts: 0 });
+    f.acknowledge(true);
+    c.setAppActive(false);
+    assert.equal(c.receiveCallback(f.callback.replace(/state=[^&]+/, "state=stale")), undefined);
+    const accepted = c.receiveCallback(f.callback);
+    assert.equal(accepted?.callback.kind, "registration-candidate");
+    assert.equal(c.receiveCallback(f.callback), undefined);
+    assert.deepEqual(f.counts(), { calls: 1, closed: 1, attempts: 2 });
+    c.cancel();
+    assert.equal(accepted.isCurrent(), false);
+    assert.deepEqual(f.counts(), { calls: 1, closed: 1, attempts: 2 });
+  } finally { c.cancel(); }
+});
+
+for (const reason of ["route blur", "cancel", "adapter refusal", "dismissed", "deadline"]) {
+  test("mock browser handoff cannot revive after " + reason, async () => {
+    const f = await browserHandoffFixture();
+    const c = f.control;
+    try {
+      f.activate();
+      f.setTime(f.deadline - 1);
+      assert.equal(c.openFromPress(), true);
+      c.setAppActive(false);
+      if (reason === "route blur") c.setRouteFocused(false);
+      if (reason === "cancel") c.cancel();
+      if (reason === "adapter refusal") f.acknowledge(false);
+      if (reason === "dismissed") c.browserDismissed();
+      if (reason === "deadline") f.expire();
+      f.acknowledge(true);
+      f.activate();
+      assert.equal(c.receiveCallback(f.callback), undefined);
+      assert.equal(c.openFromPress(), false);
+      assert.deepEqual(f.counts(), { calls: 1, closed: 1, attempts: 0 });
+    } finally { c.cancel(); }
+  });
+}
+
+test("mock browser handoff closes on launch failure and a fresh attempt rejects the old callback", async () => {
+  const old = await browserHandoffFixture();
+  const fresh = await browserHandoffFixture(20);
+  try {
+    old.activate();
+    old.failAdapter();
+    assert.equal(old.control.openFromPress(), false);
+    assert.deepEqual(old.counts(), { calls: 1, closed: 1, attempts: 0 });
+    fresh.activate();
+    assert.equal(fresh.control.openFromPress(), true);
+    fresh.acknowledge(true);
+    assert.equal(fresh.control.receiveCallback(old.callback), undefined);
+    assert.equal(fresh.control.receiveCallback(fresh.callback)?.callback.kind, "registration-candidate");
+    assert.deepEqual(fresh.counts(), { calls: 1, closed: 1, attempts: 2 });
+  } finally {
+    old.control.cancel();
+    fresh.control.cancel();
+  }
+});
+
+test("mock browser callback checks the original deadline even before its timer runs", async () => {
+  const f = await browserHandoffFixture();
+  try {
+    f.activate();
+    assert.equal(f.control.openFromPress(), true);
+    f.acknowledge(true);
+    f.setTime(f.deadline);
+    assert.equal(f.control.receiveCallback(f.callback), undefined);
+    assert.deepEqual(f.counts(), { calls: 1, closed: 1, attempts: 0 });
+  } finally { f.control.cancel(); }
+});
+
+test("mock browser handoff cancels on background before any press", async () => {
+  const f = await browserHandoffFixture();
+  try {
+    f.activate();
+    f.control.setAppActive(false);
+    f.activate();
+    assert.equal(f.control.openFromPress(), false);
+    assert.deepEqual(f.counts(), { calls: 0, closed: 1, attempts: 0 });
+  } finally { f.control.cancel(); }
+});
+
+test("mock browser handoff closes after an accepted denial without permitting a second callback", async () => {
+  const f = await browserHandoffFixture();
+  try {
+    f.activate();
+    assert.equal(f.control.openFromPress(), true);
+    f.acknowledge(true);
+    const denied = new URL(f.callback);
+    denied.searchParams.delete("code");
+    denied.searchParams.delete("client_id");
+    denied.searchParams.set("error", "access_denied");
+    assert.equal(f.control.receiveCallback(denied.href)?.callback.kind, "denied");
+    assert.equal(f.control.receiveCallback(f.callback), undefined);
+    assert.deepEqual(f.counts(), { calls: 1, closed: 1, attempts: 1 });
+  } finally { f.control.cancel(); }
+});
