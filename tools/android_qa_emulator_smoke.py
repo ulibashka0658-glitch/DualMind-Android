@@ -281,6 +281,7 @@ class ExpoRsaStartBudget:
 
     def __init__(self, start, software):
         self.start = start
+        self.software = software
         self.deadline = start + 85
         self.hard_deadline = start + (145 if software else 85)
         self.seen = set()
@@ -296,7 +297,10 @@ class ExpoRsaStartBudget:
                 self.seen.add(marker)
                 print(f"Expo RSA t+{now - self.start:.1f}s {label}: {phase}", flush=True)
                 if phase != "listener-installed":
-                    self.deadline = max(self.deadline, min(self.hard_deadline, now + 35))
+                    # TCG can reach the bundle loader well before JS can log.
+                    # Give that one verified transition more time, within the same hard cap.
+                    grace = 65 if self.software and (label, phase) == ("native", "bundle-start") else 35
+                    self.deadline = max(self.deadline, min(self.hard_deadline, now + grace))
 
 
 def expo_rsa_bundle_phases(pid):

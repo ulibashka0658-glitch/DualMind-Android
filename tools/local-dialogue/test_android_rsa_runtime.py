@@ -133,16 +133,28 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
             self.assertEqual(budget.deadline, 85)
             budget.observe(77, ["bundle-start"], [])
             self.assertEqual(budget.deadline, 85)  # Not an ordered prefix.
-            budget.observe(80, ["listener-installed", "bundle-start"], [])
-            self.assertEqual(budget.deadline, 115)
-            budget.observe(114, ["listener-installed", "bundle-start"], ["registered"])
-            self.assertEqual(budget.deadline, 115)  # Duplicate native marker and invalid JS prefix.
-            budget.observe(114, smoke.NATIVE_RSA_PHASES, ["entry"])
+            budget.observe(65, ["listener-installed", "bundle-start"], [])
+            self.assertEqual(budget.deadline, 130)
+            budget.observe(129, ["listener-installed", "bundle-start"], ["registered"])
+            self.assertEqual(budget.deadline, 130)  # Duplicate native marker and invalid JS prefix.
+            budget.observe(129, smoke.NATIVE_RSA_PHASES, ["entry"])
             self.assertEqual(budget.deadline, 145)
             budget.observe(143, smoke.NATIVE_RSA_PHASES, smoke.EXPO_RSA_PHASES[:4])
             self.assertEqual(budget.deadline, 145)
-        self.assertIn("t+80.0s native: bundle-start", events.getvalue())
+        self.assertIn("t+65.0s native: bundle-start", events.getvalue())
         self.assertEqual(events.getvalue().count("native: bundle-start"), 1)
+
+    def test_observed_tcg_bundle_start_gets_one_bounded_grace_period(self):
+        with redirect_stdout(io.StringIO()):
+            budget = smoke.ExpoRsaStartBudget(start=0, software=True)
+            phases = ["listener-installed", "bundle-start"]
+            budget.observe(11.2, phases[:1], [])
+            budget.observe(48.5, phases, [])
+            self.assertEqual(budget.deadline, 113.5)
+            budget.observe(110, phases, [])
+            self.assertEqual(budget.deadline, 113.5)
+            budget.observe(113, smoke.NATIVE_RSA_PHASES, [])
+            self.assertEqual(budget.deadline, 145)
 
     def test_fast_emulator_keeps_existing_deadline(self):
         with redirect_stdout(io.StringIO()):
