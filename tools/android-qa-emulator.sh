@@ -123,6 +123,19 @@ if [[ "$package_ready" != yes ]]; then
   echo "Android Package Manager not ready; APK was not installed" >&2
   exit 1
 fi
+if [[ "$rsa_expo_flag" == 1 ]]; then
+  # The booted AVD has already passed the identity and Package Manager gates.
+  # Resolve only; this URI is never opened, and no package names are logged.
+  if timeout 6 adb -s "$serial" shell cmd package query-activities --components --user 0 \
+       --query-flags 65536 -a android.intent.action.VIEW -c android.intent.category.BROWSABLE \
+       -d http://127.0.0.1/ >"$t/tab-activities" 2>/dev/null &&
+     timeout 6 adb -s "$serial" shell cmd package query-services --components --user 0 \
+       -a android.support.customtabs.action.CustomTabsService >"$t/tab-services" 2>/dev/null; then
+    python -B tools/local-dialogue/android_custom_tabs_capability.py "$t/tab-activities" "$t/tab-services"
+  else
+    echo "Android Custom Tabs capability (shell): inconclusive"
+  fi
+fi
 echo "Android Package Manager ready; installing QA APK"
 if ! adb -s "$serial" install "$apk"; then
   if ! check_package_service; then
