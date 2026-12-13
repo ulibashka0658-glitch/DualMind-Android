@@ -57,6 +57,7 @@ const { checkLocalRsaCatalogFlow } = await import("./expo-rsa-catalog-flow-qa.ts
 const { checkLocalBoundOAuthCancellation } = await import("./expo-rsa-cancel-qa.ts");
 const { checkLocalConsentPreflight } = await import("./expo-rsa-consent-qa.ts");
 const { checkExpoFieldRsaCatalog } = await import("./expo-field-rsa-catalog-qa.ts");
+const { createForegroundChatGptConsent } = await import("../../context/language-model/chatgpt-foreground-consent.ts");
 hooks.deregister();
 
 const event = value => "data: " + JSON.stringify(value) + "\n\n";
@@ -1733,4 +1734,63 @@ test("cancelling one authorized stream releases its reader without revoking a la
   assert.equal(await session.exchangeAuthorizedText(authorizedTurn,
     async () => offlineTextResponse("следующий запрос"), new AbortController().signal), "следующий запрос");
   session.revoke();
+});
+
+test("foreground consent reserves one bind; a late listener after blur closes without reading storage", async () => {
+  const firstBind = Promise.withResolvers();
+  let bindCount = 0, closed = 0, loads = 0;
+  const makeBound = () => ({
+    listener: { address: "127.0.0.1", port: 43219, close: () => { closed++; } },
+    client: { kind: "register" },
+    crypto: { random32: () => new Uint8Array(32).fill(3), sha256: async () => new Uint8Array(32).fill(5) },
+    now: () => 10_000,
+  });
+  const control = createForegroundChatGptConsent(() => {
+    bindCount++;
+    return bindCount === 1 ? firstBind.promise : Promise.resolve(makeBound());
+  }, async () => { loads++; return "urn:uuid:12345678-1234-4222-8333-123456789abc"; });
+  assert.equal(await control.beginFromPress(), undefined);
+  assert.equal(bindCount, 0);
+  control.setForeground(true);
+  assert.equal(bindCount, 0);
+  const old = control.beginFromPress();
+  assert.equal(await control.beginFromPress(), undefined);
+  control.setForeground(false);
+  control.setForeground(true);
+  assert.equal(await control.beginFromPress(), undefined);
+  firstBind.resolve(makeBound());
+  assert.equal(await old, undefined);
+  assert.deepEqual([bindCount, closed, loads], [1, 1, 0]);
+
+  const fresh = await control.beginFromPress();
+  try {
+    assert.ok(fresh);
+    assert.deepEqual([bindCount, closed, loads], [2, 1, 1]);
+    control.setForeground(false);
+    assert.throws(() => fresh.completeForExchange("http://127.0.0.1:43219/auth/callback"), /no longer active/);
+    fresh.cancel();
+    assert.equal(closed, 2);
+  } finally { control.cancel(); }
+});
+
+test("foreground consent aborts after bind while storage is pending and never publishes a late result", async () => {
+  const held = Promise.withResolvers(), storageEntered = Promise.withResolvers();
+  let closed = 0;
+  const control = createForegroundChatGptConsent(async () => ({
+    listener: { address: "127.0.0.1", port: 43219, close: () => { closed++; } },
+    client: { kind: "register" },
+    crypto: { random32: () => { throw new Error("Must not start OAuth"); }, sha256: async () => new Uint8Array(32) },
+    now: () => 10_000,
+  }), () => {
+    storageEntered.resolve();
+    return held.promise;
+  });
+  control.setForeground(true);
+  const pending = control.beginFromPress();
+  await storageEntered.promise;
+  control.cancel();
+  assert.equal(await pending, undefined);
+  held.resolve("urn:uuid:12345678-1234-4222-8333-123456789abc");
+  await held.promise;
+  assert.equal(closed, 1);
 });
