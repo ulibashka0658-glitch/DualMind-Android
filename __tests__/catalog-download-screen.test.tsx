@@ -170,3 +170,21 @@ it("does not enqueue or import a replacement if the saved download status cannot
   expect(mockImport).not.toHaveBeenCalled();
   expect(mockSelectModel).not.toHaveBeenCalled();
 });
+
+it("does not register or select a restored model if the cached file is invalid", async () => {
+  const completed = { state: "completed", bytes: 12, total: 12 };
+  mockQuery.mockResolvedValueOnce(completed).mockResolvedValueOnce(completed);
+  mockImport.mockRejectedValueOnce(new Error("Invalid GGUF header"));
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  const messages = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  render(<Harness />);
+  await waitFor(() => expect(messages).toHaveBeenCalledWith(
+    "Ошибка загрузки / Download error", "Invalid GGUF header",
+  ));
+  expect(mockImport).toHaveBeenCalledWith(key);
+  expect(mockModels.modelFiles).toEqual({});
+  expect(mockSelectModel).not.toHaveBeenCalled();
+  expect(mockEnqueue).not.toHaveBeenCalled();
+  expect(mockCancel).not.toHaveBeenCalled();
+  expect(mockUnlink).not.toHaveBeenCalled();
+});

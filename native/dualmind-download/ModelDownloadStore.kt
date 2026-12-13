@@ -68,18 +68,19 @@ class ModelDownloadStore(private val context: Context) {
         check(snapshot.status == DownloadManager.STATUS_SUCCESSFUL)
         check(snapshot.total > 0 && snapshot.bytes == snapshot.total)
         val uri = requireNotNull(manager.getUriForDownloadedFile(id))
+        requireNotNull(context.contentResolver.openInputStream(uri)).use(::requireGgufHeader)
+        return uri.toString()
+    }
+
+    private fun requireGgufHeader(stream: java.io.InputStream) {
         val header = ByteArray(4)
-        context.contentResolver.openInputStream(uri).use { stream ->
-            requireNotNull(stream)
-            var offset = 0
-            while (offset < header.size) {
-                val count = stream.read(header, offset, header.size - offset)
-                check(count > 0) { "Incomplete GGUF header" }
-                offset += count
-            }
+        var offset = 0
+        while (offset < header.size) {
+            val count = stream.read(header, offset, header.size - offset)
+            check(count > 0) { "Incomplete GGUF header" }
+            offset += count
         }
         check(header.contentEquals(byteArrayOf(71, 71, 85, 70))) { "Invalid GGUF header" }
-        return uri.toString()
     }
 
     @Synchronized
@@ -92,7 +93,9 @@ class ModelDownloadStore(private val context: Context) {
         val destination = File(directory, "$id.gguf")
         val temporary = File(directory, "$id.gguf.part")
         if (destination.exists()) {
-            check(destination.length() == snapshot.total) { "Existing model size mismatch" }
+            check(destination.isFile && destination.length() == snapshot.total) { "Existing model size mismatch" }
+            // A cached copy can be corrupted even when the system's source file is intact.
+            destination.inputStream().use(::requireGgufHeader)
             return Uri.fromFile(destination).toString()
         }
         try {
@@ -104,6 +107,7 @@ class ModelDownloadStore(private val context: Context) {
                 }
             }
             check(copied == snapshot.total && temporary.length() == snapshot.total) { "Incomplete model copy" }
+            temporary.inputStream().use(::requireGgufHeader)
             check(temporary.renameTo(destination)) { "Could not finalize model file" }
             return Uri.fromFile(destination).toString()
         } finally {
