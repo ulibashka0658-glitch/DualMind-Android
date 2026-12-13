@@ -25,6 +25,27 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "did not confirm both"):
                 smoke.check_android_rsa_runtime()
 
+    def test_gguf_guard_art_requires_one_exact_success_marker_and_fixed_scratch(self):
+        path = "/data/app/~~isolated=/com.danemadsen.maid.qa-qa_123=/base.apk"
+        marker = "PASS: model import guard checks length and GGUF header without modifying files"
+        with patch.object(smoke, "adb", side_effect=["package:" + path, marker]) as command:
+            with redirect_stdout(io.StringIO()) as output:
+                smoke.check_android_gguf_guard_runtime()
+            self.assertIn("Android ART checked valid and malformed", output.getvalue())
+            self.assertEqual(command.call_args.args,
+                             ("shell", "CLASSPATH=" + path, "/system/bin/app_process", "/system/bin",
+                              "com.danemadsen.maid.download.GgufImportGuardSmoke", "/data/local/tmp"))
+        for wrong in ("", marker + "\n" + marker, "other fixture passed"):
+            with patch.object(smoke, "adb", side_effect=["package:" + path, wrong]):
+                with self.assertRaisesRegex(RuntimeError, "did not confirm the GGUF guard"):
+                    smoke.check_android_gguf_guard_runtime()
+
+    def test_gguf_guard_rejects_phone_before_adb(self):
+        with patch.object(smoke, "PHONE", True), patch.object(smoke, "adb") as command:
+            with self.assertRaisesRegex(RuntimeError, "requires the isolated emulator"):
+                smoke.check_android_gguf_guard_runtime()
+            command.assert_not_called()
+
     def test_rejects_split_wrong_package_and_shell_metacharacters(self):
         prefix = "package:/data/app/~~dir=/com.danemadsen.maid.qa-known="
         for path in [prefix + "/base.apk\npackage:" + prefix + "/split.apk", prefix + "/base.apk;x",

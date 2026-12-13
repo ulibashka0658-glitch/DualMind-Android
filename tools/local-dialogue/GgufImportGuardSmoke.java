@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-final class GgufImportGuardSmoke {
+public final class GgufImportGuardSmoke {
     @FunctionalInterface
     private interface CheckedRun { void run() throws IOException; }
 
@@ -36,17 +36,22 @@ final class GgufImportGuardSmoke {
                     @Override public int read(byte[] out, int start, int count) { return 0; }
                 }));
 
-        Path file = Files.createTempFile("dualmind-gguf-guard", ".gguf");
+        if (args.length > 1 || (args.length == 1 && !"/data/local/tmp".equals(args[0]))) {
+            throw new IllegalArgumentException("Expected JVM default or isolated ART scratch directory");
+        }
+        Path file = args.length == 1
+                ? Files.createTempFile(java.nio.file.Paths.get(args[0]), "dualmind-gguf-guard", ".gguf")
+                : Files.createTempFile("dualmind-gguf-guard", ".gguf");
         try {
             Files.write(file, valid);
             GgufImportGuard.requireFile(file.toFile(), 8, "Unexpected size");
             refuses("Unexpected size", () -> GgufImportGuard.requireFile(file.toFile(), 9, "Unexpected size"));
-            Files.writeString(file, "ZIP!data");
+            Files.write(file, "ZIP!data".getBytes(StandardCharsets.US_ASCII));
             refuses("Invalid GGUF header", () -> GgufImportGuard.requireFile(file.toFile(), 8, "Unexpected size"));
-            if (!Files.readString(file).equals("ZIP!data")) throw new AssertionError("File was modified");
+            if (!new String(Files.readAllBytes(file), StandardCharsets.US_ASCII).equals("ZIP!data")) throw new AssertionError("File was modified");
         } finally {
             Files.deleteIfExists(file);
         }
-        System.out.println("PASS: JVM model import guard checks length and GGUF header without modifying files");
+        System.out.println("PASS: model import guard checks length and GGUF header without modifying files");
     }
 }

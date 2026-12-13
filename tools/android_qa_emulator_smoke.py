@@ -224,19 +224,35 @@ def closed_session(log):
     return matches[0][0]
 
 
-def check_android_rsa_runtime():
-    """Run the packaged Java fixture in ART, without launching the app or React."""
+def installed_qa_base_apk():
     packages = adb("shell", "pm", "path", QA, timeout=15).strip().splitlines()
     if len(packages) != 1 or not re.fullmatch(
         r"package:/data/app/(?:~~[A-Za-z0-9_=-]+/)?com\.danemadsen\.maid\.qa-[A-Za-z0-9_=-]+/base\.apk", packages[0]
     ):
         raise RuntimeError("Expected one known QA base APK path for the native RSA test")
-    apk_path = packages[0].removeprefix("package:")
+    return packages[0].removeprefix("package:")
+
+
+def check_android_rsa_runtime():
+    """Run the packaged Java fixture in ART, without launching the app or React."""
+    apk_path = installed_qa_base_apk()
     stdout = adb("shell", "CLASSPATH=" + apk_path, "/system/bin/app_process", "/system/bin",
                  "org.dualmind.loopbackqa.ChatGptPlanRsaVerifierSmoke", timeout=60)
     if stdout.strip() != "DUALMIND_CI_RSA_ART_V1 accepted-and-rejected":
         raise RuntimeError("Android runtime did not confirm both native RSA fixture outcomes")
     print("PASS: Android ART verified the signed RSA fixture and rejected changed data without Expo", flush=True)
+
+
+def check_android_gguf_guard_runtime():
+    """Run the production guard against synthetic bytes on the disposable emulator."""
+    if PHONE or SERIAL != "emulator-5554":
+        raise RuntimeError("Model import ART fixture requires the isolated emulator")
+    apk_path = installed_qa_base_apk()
+    stdout = adb("shell", "CLASSPATH=" + apk_path, "/system/bin/app_process", "/system/bin",
+                 "com.danemadsen.maid.download.GgufImportGuardSmoke", "/data/local/tmp", timeout=60)
+    if stdout.strip() != "PASS: model import guard checks length and GGUF header without modifying files":
+        raise RuntimeError("Android ART did not confirm the GGUF guard fixture outcomes")
+    print("PASS: Android ART checked valid and malformed synthetic GGUF headers", flush=True)
 
 
 EXPO_RSA_PHASES = ["entry", "registered", "render", "effect", "dispatch", "guarded", "bridge-loaded",
@@ -391,6 +407,7 @@ def check_emulator(*, text_turn=False, text_transport=False, field_qa=False):
             raise RuntimeError("Isolated Expo transport requires a push build")
         if rsa_native == "1":
             check_android_rsa_runtime()
+            check_android_gguf_guard_runtime()
         elif rsa_expo == "1":
             check_expo_rsa_runtime()
         elif continuity == "1":
