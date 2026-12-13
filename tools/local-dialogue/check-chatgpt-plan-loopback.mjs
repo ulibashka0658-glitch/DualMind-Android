@@ -35,7 +35,7 @@ const hooks = registerHooks({
     }
     if (context.parentURL?.startsWith(qaRoot)) {
       if (specifier === "expo/fetch") return next(mockExpoFetch, context);
-      if (/^(?:\.\/expo-rsa-catalog-public-fixture|\.\/expo-chatgpt-plan-text-qa|\.\.\/\.\.\/context\/language-model\/chatgpt-(?:plan-catalog-session|oauth-attempt|oauth-bound-attempt|consent-preparation)|\.\.\/\.\.\/context\/language-model\/chatgpt-plan-text-turn)$/.test(specifier)) {
+      if (/^(?:\.\/expo-rsa-catalog-public-fixture|\.\/expo-chatgpt-plan-text-qa|\.\.\/\.\.\/context\/language-model\/chatgpt-(?:plan-catalog-session|oauth-attempt|oauth-bound-attempt|consent-preparation|foreground-consent)|\.\.\/\.\.\/context\/language-model\/chatgpt-plan-text-turn)$/.test(specifier)) {
         return next(specifier + ".ts", context);
       }
     }

@@ -1,4 +1,5 @@
 import { prepareUserInitiatedChatGptConsent } from "../../context/language-model/chatgpt-consent-preparation";
+import { createForegroundChatGptConsent } from "../../context/language-model/chatgpt-foreground-consent";
 
 const hostId = "urn:uuid:12345678-1234-4222-8333-123456789abc";
 function assertFixture(valid: unknown): asserts valid {
@@ -33,7 +34,17 @@ export async function checkLocalConsentPreflight(outer: AbortSignal) {
 
   assertFixture(!outer.aborted);
   const automatic = fixture(43217), stopped = fixture(43218), retry = fixture(43219);
-  const abort = () => { stopped.owner.abort(); retry.owner.abort(); };
+  const late = fixture(43220);
+  let bindCount = 0;
+  let releaseBind!: () => void;
+  const waitingForBind = new Promise<void>(resolve => { releaseBind = resolve; });
+  const control = createForegroundChatGptConsent(async () => {
+    bindCount++;
+    if (bindCount !== 1) return retry.request;
+    await waitingForBind;
+    return late.request;
+  }, retry.load);
+  const abort = () => { stopped.owner.abort(); control.setForeground(false); };
   outer.addEventListener("abort", abort, { once: true });
   let release!: (value: string) => void;
   const held = new Promise<string>(resolve => { release = resolve; });
@@ -49,23 +60,36 @@ export async function checkLocalConsentPreflight(outer: AbortSignal) {
     await waiting;
     assertFixture(stopped.counts.close === 1 && stopped.counts.load === 1 && stopped.counts.random === 0);
 
-    const pending = await prepareUserInitiatedChatGptConsent({
-      ...retry.request, userInitiated: true,
-    }, retry.load);
+    // Simulate leaving and returning to the offline QA screen while the
+    // first binder is still pending. No new bind may overlap that cleanup.
+    assertFixture(await control.beginFromPress() === undefined && bindCount === 0);
+    control.setForeground(true);
+    assertFixture(bindCount === 0);
+    const stale = control.beginFromPress();
+    control.setForeground(false);
+    control.setForeground(true);
+    assertFixture(await control.beginFromPress() === undefined && Number(bindCount) === 1);
+    releaseBind();
+    assertFixture(await stale === undefined && late.counts.close === 1 && retry.counts.load === 0);
+    assertFixture(!outer.aborted);
+
+    const pending = await control.beginFromPress();
+    assertFixture(pending && Number(bindCount) === 2);
     const query = new URL(pending.authorizationUrl).searchParams;
     assertFixture(query.get("ext_agent_host_id") === hostId &&
       query.get("redirect_uri") === "http://127.0.0.1:43219/auth/callback" &&
-      query.get("code_challenge_method") === "S256" && retry.counts.load === 1 &&
+      query.get("code_challenge_method") === "S256" && Number(retry.counts.load) === 1 &&
       Number(retry.counts.close) === 0);
     release(hostId);
     await held;
     assertFixture(stopped.counts.close === 1 && stopped.counts.random === 0);
-    retry.owner.abort();
+    control.setForeground(false);
     pending.cancel();
     assertFixture(Number(retry.counts.close) === 1 && !outer.aborted);
   } finally {
     outer.removeEventListener("abort", abort);
     abort();
+    releaseBind();
     release(hostId);
   }
 }
