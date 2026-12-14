@@ -24,16 +24,20 @@ class AndroidQaPlayImageTest(unittest.TestCase):
             apk.touch()
             commands = {
                 "adb": 'printf "List of devices attached\\n"; [ "${OTHER_DEVICE:-0}" = 0 ] || printf "guard-fixture\\tdevice\\n"',
-                "sdkmanager": 'printf "SDK mock: %s\\n" "$2"; exit 87',
-                "avdmanager": "exit 86",
+                "sdkmanager": 'printf "SDK mock: %s\\n" "$2"; [ "${BOOT_FIXTURE:-0}" = 1 ] || exit 87',
+                "avdmanager": ('[ "${BOOT_FIXTURE:-0}" = 1 ] || exit 86; '
+                               'path="$ANDROID_AVD_HOME/dualmind-ci-smoke.avd"; mkdir -p "$path"; '
+                               'printf "hw.lcd.width=1080\\nhw.lcd.height=2400\\nhw.lcd.density=420\\n" >"$path/config.ini"'),
+                "emulator/emulator": 'cat "$ANDROID_AVD_HOME/dualmind-ci-smoke.avd/config.ini"; exit 88',
             }
             for name, body in commands.items():
                 path = folder / name
+                path.parent.mkdir(exist_ok=True)
                 path.write_text("#!/bin/sh\n" + body + "\n", encoding="ascii")
                 path.chmod(0o700)
-            env = {"PATH": f"{work}:{os.defpath}", **BASE, **overrides}
+            env = {"PATH": f"{work}:{os.defpath}", "ANDROID_HOME": work, **BASE, **overrides}
             return subprocess.run(["bash", str(SCRIPT), str(apk), "--text-transport"],
-                                  env=env, text=True, capture_output=True, timeout=5)
+                                  env=env, text=True, capture_output=True, timeout=9)
 
     def test_only_opt_in_uses_play_sdk(self):
         opt_in = self.run_guard({"DUALMIND_CI_ANDROID_PLAY_IMAGE": "1"})
@@ -57,3 +61,17 @@ class AndroidQaPlayImageTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("Refusing to use a runner with another ADB device", result.stderr)
         self.assertNotIn("SDK mock", result.stdout)
+
+    def test_play_fallback_limits_framebuffer_without_accepting_incomplete_boot(self):
+        result = self.run_guard({"DUALMIND_CI_ANDROID_PLAY_IMAGE": "1", "BOOT_FIXTURE": "1"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Android emulator exited before boot", result.stdout)
+        self.assertNotIn("verifying emulator identity before installation", result.stdout)
+        if "acceleration=off" in result.stdout:
+            self.assertIn("boot budget=720s", result.stdout)
+            self.assertIn("hw.lcd.width=540", result.stdout)
+            self.assertIn("hw.lcd.height=960", result.stdout)
+            self.assertNotIn("hw.lcd.width=1080", result.stdout)
+        else:
+            self.assertIn("boot budget=220s", result.stdout)
+            self.assertIn("hw.lcd.width=1080", result.stdout)

@@ -41,6 +41,8 @@ elif [[ "$mode" == --text-turn || "$mode" == --text-transport || "$mode" == --fi
   emulator_env+=(ANDROID_I_WANT_MY_TCG=yes)
   emulator_args+=(-verbose)
   boot_budget=540
+  # The Play image reached ADB but missed the original software boot deadline.
+  if [[ "$play_image_flag" == 1 ]]; then boot_budget=720; fi
   echo "KVM unavailable; running the text smoke test in software emulation"
 else
   echo "No accessible /dev/kvm; no Android runtime check was performed" >&2
@@ -73,7 +75,7 @@ echo "Installing Android SDK packages ($image)"
 sdkmanager emulator "$image"
 echo "Creating isolated AVD"
 printf 'no\n' | avdmanager create avd --name dualmind-ci-smoke --package "$image" "${avd_device[@]}"
-if [[ "$acceleration" == off && ( "$mode" == --text-turn || "$mode" == --field-qa ) ]]; then
+if [[ "$acceleration" == off && ( "$mode" == --text-turn || "$mode" == --field-qa || "$play_image_flag" == 1 ) ]]; then
   # Reduce software rendering load without shrinking Android's logical UI width.
   # Only the temporary AVD config is edited, never a connected device.
   config="$ANDROID_AVD_HOME/dualmind-ci-smoke.avd/config.ini"
