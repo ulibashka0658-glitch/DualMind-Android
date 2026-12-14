@@ -1,4 +1,4 @@
-"""Require the isolated emulator profile before staging Android tab sources."""
+"""Stage native tab visibility only in an authorized Android QA build."""
 import os
 import shutil
 import subprocess
@@ -44,21 +44,28 @@ class StageAndroidTabVisibilityTest(unittest.TestCase):
             module = root / "modules/dualmind-loopback-qa"
             if not module.exists():
                 return result.returncode, set(), None
-            java = {path.name for path in module.rglob("*.java")}
+            java = {path.name for path in module.rglob("*") if path.suffix in {".java", ".kt"}}
             gradle = (module / "android/build.gradle").read_text()
             return result.returncode, java, gradle
 
     def test_isolated_profile_stages_both_classes_and_matching_dependency(self):
         code, java, gradle = self.stage()
         self.assertEqual(code, 0)
-        self.assertTrue({"LoopbackTabVisibility.java", "LoopbackAndroidTabVisibility.java"} <= java)
+        self.assertTrue({"LoopbackTabVisibility.java", "LoopbackAndroidTabVisibility.java", "LoopbackVisibleBrowser.kt"} <= java)
         self.assertIn('implementation "androidx.browser:browser:1.6.0"', gradle)
 
-    def test_other_qa_build_omits_classes_and_dependency(self):
-        code, java, gradle = self.stage(DUALMIND_CI_ANDROID_RSA_EXPO="0")
+    def test_standard_qa_stages_controller_and_dependency(self):
+        code, sources, gradle = self.stage(DUALMIND_CI_ANDROID_RSA_EXPO="0")
         self.assertEqual(code, 0)
-        self.assertFalse({"LoopbackTabVisibility.java", "LoopbackAndroidTabVisibility.java"} & java)
-        self.assertNotIn("androidx.browser", gradle)
+        self.assertTrue({"LoopbackTabVisibility.java", "LoopbackAndroidTabVisibility.java",
+                         "LoopbackVisibleBrowser.kt"} <= sources)
+        self.assertIn('implementation "androidx.browser:browser:1.6.0"', gradle)
+
+    def test_ordinary_build_cannot_stage_any_module(self):
+        code, sources, gradle = self.stage(DUALMIND_ANDROID_QA="0", DUALMIND_CI_ANDROID_RSA_EXPO="0")
+        self.assertNotEqual(code, 0)
+        self.assertFalse(sources)
+        self.assertIsNone(gradle)
 
     def test_forbidden_profiles_do_not_create_module(self):
         for variables in (
