@@ -1,6 +1,7 @@
 """Review local supervisor evidence without running agents or trusting their text."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 
@@ -48,6 +49,28 @@ def summarize(lines: list[str], expected: set[str]) -> dict:
             "completion_evidence": "not-available"}
 
 
+def review_file(path: Path, roles: set[str]) -> dict:
+    with path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        start = max(0, size - LOG_LIMIT)
+        stream.seek(max(0, start - 1))
+        previous = stream.read(1) if start else b""
+        raw = stream.read(min(size, LOG_LIMIT))
+    if start:
+        # A long-lived writer can append during review. Read only the
+        # captured window, and never interpret a clipped record.
+        if previous != b"\n":
+            _, separator, raw = raw.partition(b"\n")
+            if not separator:
+                raise ValueError("No complete record in review window")
+        if not raw.endswith(b"\n"):
+            raise ValueError("Incomplete trailing record")
+    result = summarize(raw.decode("utf-8").splitlines(), roles)
+    if start and result["status"] != "draft-cycle-finished":
+        raise ValueError("No intact latest cycle in review window")
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--events", type=Path, required=True)
@@ -58,11 +81,7 @@ def main() -> None:
                  if p.suffix == ".md" and ROLE.fullmatch(p.stem) and p.is_file() and not p.is_symlink()}
         if not 1 <= len(roles) <= 64:
             raise ValueError("Invalid role inventory")
-        with args.events.open("rb") as stream:
-            raw = stream.read(LOG_LIMIT + 1)
-        if len(raw) > LOG_LIMIT:
-            raise ValueError("Log exceeds the review bound")
-        result = summarize(raw.decode("utf-8").splitlines(), roles)
+        result = review_file(args.events, roles)
     except (UnicodeError, ValueError, OSError):
         parser.exit(2, "Supervisor evidence is unavailable or malformed. No work was counted.\n")
     print(json.dumps(result, ensure_ascii=False))
