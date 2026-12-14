@@ -141,5 +141,7 @@ jobs:
 
       - name: Smoke-test isolated Expo transport or native RSA on Android
         if: env.DUALMIND_CI_EXPO_TRANSPORT == '1'
+        env:
+          DUALMIND_CI_ANDROID_PLAY_IMAGE: ${{ (env.DUALMIND_CI_ANDROID_RSA_EXPO == '1' && contains(github.event.head_commit.message, '[android-ci-play-image]')) && '1' || '0' }}
         timeout-minutes: 18
         run: bash tools/android-qa-emulator.sh android/app/build/outputs/apk/release/app-x86_64-release.apk --text-transport

@@ -1,0 +1,59 @@
+"""Exercise the hosted QA profile guard without ADB, downloads, or an emulator."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "android-qa-emulator.sh"
+PLAY = "system-images;android-35;google_apis_playstore;x86_64"
+BASE = {
+    "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux",
+    "GITHUB_REPOSITORY": "ulibashka0658-glitch/DualMind-Android", "GITHUB_REF": "refs/heads/maid-base",
+    "GITHUB_EVENT_NAME": "push", "DUALMIND_ANDROID_QA": "1", "DUALMIND_CI_EXPO_TRANSPORT": "1",
+    "DUALMIND_CI_EXPO_CONTINUITY": "1", "DUALMIND_CI_ANDROID_RSA_EXPO": "1",
+}
+
+
+class AndroidQaPlayImageTest(unittest.TestCase):
+    def run_guard(self, overrides):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            apk = folder / "app-x86_64-release.apk"
+            apk.touch()
+            commands = {
+                "adb": 'printf "List of devices attached\\n"; [ "${OTHER_DEVICE:-0}" = 0 ] || printf "guard-fixture\\tdevice\\n"',
+                "sdkmanager": 'printf "SDK mock: %s\\n" "$2"; exit 87',
+                "avdmanager": "exit 86",
+            }
+            for name, body in commands.items():
+                path = folder / name
+                path.write_text("#!/bin/sh\n" + body + "\n", encoding="ascii")
+                path.chmod(0o700)
+            env = {"PATH": f"{work}:{os.defpath}", **BASE, **overrides}
+            return subprocess.run(["bash", str(SCRIPT), str(apk), "--text-transport"],
+                                  env=env, text=True, capture_output=True, timeout=5)
+
+    def test_only_opt_in_uses_play_sdk(self):
+        opt_in = self.run_guard({"DUALMIND_CI_ANDROID_PLAY_IMAGE": "1"})
+        self.assertEqual(opt_in.returncode, 87)
+        self.assertIn(f"SDK mock: {PLAY}", opt_in.stdout)
+        normal = self.run_guard({})
+        self.assertEqual(normal.returncode, 87)
+        self.assertNotIn(PLAY, normal.stdout)
+
+    def test_rejects_non_rsa_field_or_untrusted_runner_before_sdk(self):
+        for bad in ({"DUALMIND_CI_ANDROID_RSA_EXPO": "0"}, {"DUALMIND_ANDROID_FIELD_QA": "1"},
+                    {"GITHUB_REF": "refs/heads/main"}, {"RUNNER_ENVIRONMENT": "self-hosted"},
+                    {"GITHUB_EVENT_NAME": "workflow_dispatch"}, {"DUALMIND_CI_ANDROID_PLAY_IMAGE": "unknown"}):
+            with self.subTest(bad=bad):
+                result = self.run_guard({"DUALMIND_CI_ANDROID_PLAY_IMAGE": "1", **bad})
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn("SDK mock", result.stdout)
+
+    def test_refuses_an_already_connected_adb_device_without_sdk(self):
+        result = self.run_guard({"DUALMIND_CI_ANDROID_PLAY_IMAGE": "1", "OTHER_DEVICE": "1"})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Refusing to use a runner with another ADB device", result.stderr)
+        self.assertNotIn("SDK mock", result.stdout)

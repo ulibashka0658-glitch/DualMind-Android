@@ -28,6 +28,8 @@ if [[ "$mode" == --field-qa ]]; then
 else
   [[ "$field_flag" == 0 ]] || exit 2
 fi
+play_image_flag="${DUALMIND_CI_ANDROID_PLAY_IMAGE:-0}"
+[[ "$play_image_flag" == 0 || ( "$play_image_flag" == 1 && "$rsa_expo_flag" == 1 && "$field_flag" == 0 ) ]] || exit 2
 emulator_env=(env)
 emulator_args=()
 if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then
@@ -58,14 +60,19 @@ cleanup() {
 }
 trap cleanup EXIT
 image='system-images;android-35;google_apis;x86_64'
-if [[ "$acceleration" == off ]]; then
+avd_device=()
+if [[ "$play_image_flag" == 1 ]]; then
+  # Opt-in alternate SDK image for capability checks only. No account or browser launch.
+  image='system-images;android-35;google_apis_playstore;x86_64'
+  avd_device=(--device pixel_6)
+elif [[ "$acceleration" == off ]]; then
   # Local synthetic exchange does not need Google APIs or Play services.
   image='system-images;android-35;default;x86_64'
 fi
 echo "Installing Android SDK packages ($image)"
 sdkmanager emulator "$image"
 echo "Creating isolated AVD"
-printf 'no\n' | avdmanager create avd --name dualmind-ci-smoke --package "$image"
+printf 'no\n' | avdmanager create avd --name dualmind-ci-smoke --package "$image" "${avd_device[@]}"
 if [[ "$acceleration" == off && ( "$mode" == --text-turn || "$mode" == --field-qa ) ]]; then
   # Reduce software rendering load without shrinking Android's logical UI width.
   # Only the temporary AVD config is edited, never a connected device.
