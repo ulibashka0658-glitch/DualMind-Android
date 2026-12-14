@@ -10,12 +10,18 @@ final class LoopbackBrowserQa implements AutoCloseable {
     private final ServerSocket server = new ServerSocket();
     private final Object lifecycle = new Object();
     private Socket active;
-    private boolean closing, didReturn;
+    private boolean closing, didReturn, delivered;
+    private final boolean closeAfterReturn;
     private final String state, host;
     private final long deadline;
     private final Thread worker;
 
     LoopbackBrowserQa(int lifetimeMs) throws IOException {
+        this(lifetimeMs, false);
+    }
+
+    LoopbackBrowserQa(int lifetimeMs, boolean closeAfterReturn) throws IOException {
+        this.closeAfterReturn = closeAfterReturn;
         if (lifetimeMs < 1 || lifetimeMs > 20000) throw new IllegalArgumentException("Invalid lifetime");
         byte[] random = new byte[16];
         new SecureRandom().nextBytes(random);
@@ -36,6 +42,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
 
     URI start() { return URI.create("http://" + host + "/qa-start/" + state); }
     boolean returned() { synchronized (lifecycle) { return didReturn; } }
+    boolean completedReturn() { synchronized (lifecycle) { return delivered && server.isClosed() && active == null; } }
     boolean hasActiveConnection() { synchronized (lifecycle) { return active != null; } }
     boolean isClosed() { return server.isClosed(); }
 
@@ -46,7 +53,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
 
         synchronized URI start(int lifetimeMs) throws IOException {
             if (destroyed || fixture != null) throw new IllegalStateException("Browser check unavailable");
-            LoopbackBrowserQa opened = new LoopbackBrowserQa(lifetimeMs);
+            LoopbackBrowserQa opened = new LoopbackBrowserQa(lifetimeMs, true);
             try {
                 URI url = opened.start();
                 fixture = opened;
@@ -63,7 +70,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
             fixture = null;
             if (existing == null) return false;
             existing.close();
-            return existing.returned();
+            return existing.completedReturn();
         }
 
         @Override public synchronized void close() throws IOException {
@@ -92,6 +99,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
                     try { handle(socket); } catch (IOException ignored) { /* Test client left. */ }
                     finally { synchronized (lifecycle) { active = null; } }
                 }
+                if (closeAfterReturn && returned()) break;
             }
         } catch (IOException ignored) { /* Closed or expired. */ }
         finally { try { stopSockets(); } catch (IOException ignored) {} }
@@ -126,6 +134,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
         } else if (lines[0].equals("GET /auth/callback?qa_state=" + state + " HTTP/1.1")
                 && acceptReturn()) {
             reply(socket, true, "Return received. Go back to DualMind QA.");
+            synchronized (lifecycle) { delivered = true; }
         } else {
             reply(socket, false, "Not accepted");
         }

@@ -72,6 +72,29 @@ class LoopbackBrowserQaSmoke {
         }
         System.out.println("PASS: session expiry, retry, single collection and destroy");
     }
+    private static void verifyCloseAfterReturn(HttpClient http) throws Exception {
+        try (LoopbackBrowserQa qa = new LoopbackBrowserQa(7000, true)) {
+            URI start = qa.start();
+            Matcher link = Pattern.compile("href=\"([^\"]+)\"").matcher(get(http, start).body());
+            require(link.find());
+            require(get(http, start.resolve("/auth/callback?qa_state=wrong")).statusCode() == 400);
+            require(!qa.returned() && !qa.isClosed() && !qa.completedReturn());
+            URI callback = start.resolve(link.group(1));
+            require(get(http, callback).statusCode() == 200);
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+            while (!qa.completedReturn() && System.nanoTime() < until) Thread.sleep(5);
+            require(qa.completedReturn() && qa.returned() && qa.isClosed());
+            try {
+                get(http, callback);
+                throw new AssertionError("Listener was still reachable after return");
+            } catch (java.net.ConnectException expected) { /* Port already closed. */ }
+        }
+        try (LoopbackBrowserQa qa = new LoopbackBrowserQa(7000, true)) {
+            qa.close();
+            require(qa.isClosed() && !qa.completedReturn());
+        }
+        System.out.println("PASS: browser fixture confirms one flushed response and closes its port");
+    }
     public static void main(String[] args) throws Exception {
         LoopbackCallbackRequestSmoke.run();
         LoopbackCallbackListenerSmoke.run();
@@ -171,6 +194,7 @@ class LoopbackBrowserQaSmoke {
             require(!expiring.returned());
         }
         verifySession(http);
+        verifyCloseAfterReturn(http);
         System.out.println("PASS: loopback, one-time return, invalid HTTP, blocked headers, expiry and close");
     }
 }
