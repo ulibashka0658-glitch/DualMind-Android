@@ -2023,11 +2023,11 @@ test("AndroidX fixture: visibility from an old tab cannot open a newer attempt",
   }
 });
 
-async function combinedForegroundTabHandoff(cancelBeforeShown) {
+async function combinedForegroundTabHandoff(endBeforeShown) {
   const tabs = syntheticCustomTabs();
   let opens = 0, binds = 0, reads = 0, closes = 0, callbacks = 0;
-  let byte = 30;
-  const now = () => 10_000;
+  let byte = 30, time = 10_000;
+  const now = () => time;
   const foreground = createForegroundChatGptConsent(async signal => {
     assert.equal(signal.aborted, false);
     binds++;
@@ -2080,8 +2080,9 @@ async function combinedForegroundTabHandoff(cancelBeforeShown) {
     tabs.emit(NAVIGATION_STARTED);
     assert.equal(handoff.receiveCallback(url), undefined);
     assert.equal(callbacks, 0);
-    if (cancelBeforeShown) {
-      handoff.setRouteFocused(false);
+    if (endBeforeShown) {
+      if (endBeforeShown === "deadline") time += 180_000; // Do not run the scheduled callback.
+      else handoff.setRouteFocused(false);
       tabs.emit(TAB_SHOWN);
       assert.equal(handoff.receiveCallback(url), undefined);
       assert.equal(handoff.openFromPress(), false);
@@ -2125,4 +2126,6 @@ async function combinedForegroundTabHandoff(cancelBeforeShown) {
 test("foreground preparation and local tab handoff consume one synthetic return together",
   () => combinedForegroundTabHandoff(false));
 test("closing the prepared route before tab shown invalidates its delayed return",
-  () => combinedForegroundTabHandoff(true));
+  () => combinedForegroundTabHandoff("route closed"));
+test("prepared QA rejects tab shown at the original deadline even before its timer runs",
+  () => combinedForegroundTabHandoff("deadline"));
