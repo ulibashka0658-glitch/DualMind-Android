@@ -75,7 +75,12 @@ class LoopbackBrowserQaSmoke {
     private static void verifyCloseAfterReturn(HttpClient http) throws Exception {
         try (LoopbackBrowserQa qa = new LoopbackBrowserQa(7000, true)) {
             URI start = qa.start();
-            Matcher link = Pattern.compile("href=\"([^\"]+)\"").matcher(get(http, start).body());
+            HttpResponse<String> page = get(http, start);
+            require(page.statusCode() == 200);
+            require(page.body().contains("name=\"viewport\"") && page.body().contains("min-height:56px"));
+            require(page.headers().firstValue("Content-Security-Policy").orElse("").contains("default-src 'none'"));
+            require(!page.body().contains("<script") && !page.body().contains("https://"));
+            Matcher link = Pattern.compile("href=\"([^\"]+)\"").matcher(page.body());
             require(link.find());
             require(get(http, start.resolve("/auth/callback?qa_state=wrong")).statusCode() == 400);
             require(!qa.returned() && !qa.isClosed() && !qa.completedReturn());

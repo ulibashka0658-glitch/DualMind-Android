@@ -7,6 +7,13 @@ import java.util.concurrent.TimeUnit;
 // Synthetic browser QA only. No OAuth code, tokens, external requests or Android wiring.
 final class LoopbackBrowserQa implements AutoCloseable {
     private static final int MAX_BYTES = 4096, MAX_REQUESTS = 12;
+    private static final String PAGE_START = "<!doctype html><html lang=\"en\"><head>"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            + "<title>DualMind QA</title><style>"
+            + "body{font:18px system-ui,sans-serif;background:#141821;color:#f8fafc;margin:24px}"
+            + "a{display:flex;align-items:center;justify-content:center;min-height:56px;padding:0 16px;"
+            + "max-width:28rem;border-radius:12px;background:#dbeafe;color:#172554;font-weight:bold}"
+            + "</style></head><body>";
     private final ServerSocket server = new ServerSocket();
     private final Object lifecycle = new Object();
     private Socket active;
@@ -141,11 +148,11 @@ final class LoopbackBrowserQa implements AutoCloseable {
         }
         if (hosts != 1) { reply(socket, false, "Not accepted"); return; }
         if (lines[0].equals("GET /qa-start/" + state + " HTTP/1.1") && !returned()) {
-            reply(socket, true, "<!doctype html><title>DualMind QA</title><a href=\"/auth/callback?qa_state="
-                    + state + "\">Return to test</a>");
+            reply(socket, true, PAGE_START + "<h1>DualMind QA</h1><p>Local browser test. No account is used.</p>"
+                    + "<a href=\"/auth/callback?qa_state=" + state + "\">Return to test</a></body></html>");
         } else if (lines[0].equals("GET /auth/callback?qa_state=" + state + " HTTP/1.1")
                 && acceptReturn()) {
-            reply(socket, true, "Return received. Go back to DualMind QA.");
+            reply(socket, true, PAGE_START + "<h1>Return received. Go back to DualMind QA.</h1></body></html>");
             synchronized (lifecycle) { delivered = true; }
         } else {
             reply(socket, false, "Not accepted");
@@ -173,6 +180,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
         byte[] bytes = body.getBytes(StandardCharsets.US_ASCII);
         String headers = "HTTP/1.1 " + (ok ? "200 OK" : "400 Bad Request")
                 + "\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer"
+                + "\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
                 + "\r\nContent-Type: text/html; charset=us-ascii\r\nConnection: close\r\nContent-Length: "
                 + bytes.length + "\r\n\r\n";
         OutputStream output = socket.getOutputStream();

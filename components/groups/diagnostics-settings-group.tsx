@@ -633,7 +633,8 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
             </Pressable>
           )}
           {ledgerCheckEnabled && (
-            <Pressable accessibilityRole="button" disabled={busy} onPress={runLocalBrowserPortCheck} style={styles.button}>
+            <Pressable testID={localBrowserPending ? "dualmind-browser-qa-result" : "dualmind-browser-qa-open"}
+              accessibilityRole="button" disabled={busy} onPress={runLocalBrowserPortCheck} style={styles.button}>
               <Text style={styles.buttonText}>{localBrowserPending
                 ? t("Проверить возврат и закрыть тест", "Check return and close test")
                 : t("Открыть локальный тест в браузере", "Open local test in browser")}</Text>
