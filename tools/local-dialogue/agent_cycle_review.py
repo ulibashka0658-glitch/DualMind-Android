@@ -63,9 +63,10 @@ def review_file(path: Path, roles: set[str]) -> dict:
             _, separator, raw = raw.partition(b"\n")
             if not separator:
                 raise ValueError("No complete record in review window")
-        if not raw.endswith(b"\n"):
-            raise ValueError("Incomplete trailing record")
-    result = summarize(raw.decode("utf-8").splitlines(), roles)
+    if raw and not raw.endswith(b"\n"):
+        raise ValueError("Incomplete trailing record")
+    lines = raw[:-1].decode("utf-8").split("\n") if raw else []
+    result = summarize(lines, roles)
     if start and result["status"] != "draft-cycle-finished":
         raise ValueError("No intact latest cycle in review window")
     return result
