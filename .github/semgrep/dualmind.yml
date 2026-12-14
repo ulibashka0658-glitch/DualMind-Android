@@ -1,0 +1,23 @@
+rules:
+  - id: dualmind-python-verify-tls
+    languages: [python]
+    message: Keep certificate checks enabled on HTTPS clients.
+    severity: ERROR
+    paths:
+      include:
+        - tools/**
+    patterns:
+      - pattern-either:
+          - pattern: requests.$METHOD(..., verify=False, ...)
+          - pattern: httpx.$METHOD(..., verify=False, ...)
+      - metavariable-regex:
+          metavariable: $METHOD
+          regex: '^(get|post|put|delete|patch|head|options|request|Client|AsyncClient)$'
+  - id: dualmind-python-no-unverified-ssl-context
+    languages: [python]
+    message: Use a certificate-verifying SSL context for HTTPS.
+    severity: ERROR
+    paths:
+      include:
+        - tools/**
+    pattern: ssl._create_unverified_context(...)

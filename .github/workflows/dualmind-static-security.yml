@@ -1,0 +1,40 @@
+name: DualMind static security
+
+on:
+  push:
+    branches: [maid-base]
+  pull_request:
+    branches: [maid-base]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-checks:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/maid-base'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check checked-out files for leaked secrets (redacted)
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            -o "$archive" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner .
+      - name: Check source with repository-owned Semgrep rules
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          image=semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,size=256m \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -e HOME=/tmp -e XDG_CONFIG_HOME=/tmp/config -e XDG_CACHE_HOME=/tmp/cache -v "$GITHUB_WORKSPACE:/src:ro" -w /src --entrypoint semgrep "$image" \
+            scan --disable-version-check --metrics=off --error --config .github/semgrep/dualmind.yml .
