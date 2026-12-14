@@ -32,18 +32,15 @@ for file in LoopbackBrowserQa.java LoopbackCallbackRequest.java LoopbackCallback
   } > "$target/android/src/main/java/org/dualmind/loopbackqa/$file"
 done
 
-if [[ "${DUALMIND_CI_ANDROID_RSA_EXPO:-0}" == 1 ]]; then
-  qa_java="$target/android/src/main/java/org/dualmind/loopbackqa"
-  {
-    printf 'package org.dualmind.loopbackqa;\n\n'
-    cat "$source/LoopbackTabVisibility.java"
-  } > "$qa_java/LoopbackTabVisibility.java"
-  cp "$source/android-compile/LoopbackAndroidTabVisibility.java" "$qa_java/"
-  # Match the version pinned by expo-web-browser@57.0.2. Only this fixture needs
-  # access to AndroidX types at compile time in the separate QA module.
-  printf '\ndependencies { implementation "androidx.browser:browser:1.6.0" }\n' \
-    >> "$target/android/build.gradle"
-fi
+qa_java="$target/android/src/main/java/org/dualmind/loopbackqa"
+{
+  printf 'package org.dualmind.loopbackqa;\n\n'
+  cat "$source/LoopbackTabVisibility.java"
+} > "$qa_java/LoopbackTabVisibility.java"
+cp "$source/android-compile/LoopbackAndroidTabVisibility.java" "$qa_java/"
+# Match expo-web-browser; this dependency is added only in the staged QA module.
+printf '\ndependencies { implementation "androidx.browser:browser:1.6.0" }\n' \
+  >> "$target/android/build.gradle"
 
 if [[ "${DUALMIND_CI_ANDROID_RSA:-0}" == 1 ]]; then
   [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&

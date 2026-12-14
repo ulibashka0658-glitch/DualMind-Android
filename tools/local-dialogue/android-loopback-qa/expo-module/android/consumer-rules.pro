@@ -8,3 +8,7 @@
 -keep class org.dualmind.loopbackqa.LoopbackCallbackLease { *; }
 -keep class org.dualmind.loopbackqa.LoopbackCallbackLease$Handle { *; }
 -keep class org.dualmind.loopbackqa.ChatGptPlanRsaVerifier { public static boolean verifyHex(java.lang.String, java.lang.String, java.lang.String, java.lang.String); }
+
+# Keep names for the QA/ordinary APK isolation check.
+-keep class org.dualmind.loopbackqa.LoopbackVisibleBrowser { *; }
+-keep class org.dualmind.loopbackqa.LoopbackAndroidTabVisibility { *; }

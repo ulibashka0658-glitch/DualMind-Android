@@ -11,6 +11,8 @@ final class LoopbackBrowserQa implements AutoCloseable {
     private final Object lifecycle = new Object();
     private Socket active;
     private boolean closing, didReturn, delivered;
+    private long acceptedAtNanos;
+    private boolean closedAfterDeliveredReturn;
     private final boolean closeAfterReturn;
     private final String state, host;
     private final long deadline;
@@ -43,6 +45,8 @@ final class LoopbackBrowserQa implements AutoCloseable {
     URI start() { return URI.create("http://" + host + "/qa-start/" + state); }
     boolean returned() { synchronized (lifecycle) { return didReturn; } }
     boolean completedReturn() { synchronized (lifecycle) { return delivered && server.isClosed() && active == null; } }
+    long completedReturnAtNanos() { synchronized (lifecycle) { return closedAfterDeliveredReturn && completedReturn() ? acceptedAtNanos : 0L; } }
+    void stop() throws IOException { stopSockets(); }
     boolean hasActiveConnection() { synchronized (lifecycle) { return active != null; } }
     boolean isClosed() { return server.isClosed(); }
 
@@ -99,7 +103,15 @@ final class LoopbackBrowserQa implements AutoCloseable {
                     try { handle(socket); } catch (IOException ignored) { /* Test client left. */ }
                     finally { synchronized (lifecycle) { active = null; } }
                 }
-                if (closeAfterReturn && returned()) break;
+                if (closeAfterReturn && returned()) {
+                    synchronized (lifecycle) {
+                        if (delivered && !closing) {
+                            stopSockets();
+                            closedAfterDeliveredReturn = true;
+                        }
+                    }
+                    break;
+                }
             }
         } catch (IOException ignored) { /* Closed or expired. */ }
         finally { try { stopSockets(); } catch (IOException ignored) {} }
@@ -143,6 +155,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
     private boolean acceptReturn() {
         synchronized (lifecycle) {
             if (closing || didReturn || deadline - System.nanoTime() <= 0) return false;
+            acceptedAtNanos = System.nanoTime();
             didReturn = true;
             return true;
         }

@@ -6,18 +6,25 @@ import { getLocalTextQaRunner, type LocalTextQaRunner } from "@/context/language
 import { isExpoLoopbackDiagnosticEnabled } from "@/context/language-model/expo-loopback-availability";
 import * as Application from "expo-application";
 import { requireOptionalNativeModule } from "expo";
-import { launchLoopbackBrowserQa, type LoopbackBrowserQaBridge } from "@/context/language-model/loopback-browser-qa-launch";
 import { runLoopbackCallbackQaCheck, type LoopbackCallbackQaBridge } from "@/context/language-model/loopback-callback-qa-check";
 import * as Clipboard from "expo-clipboard";
 import * as Device from "expo-device";
 import * as Network from "expo-network";
 import { getLogs, subscribeLogs } from "@/utilities/logger";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Alert, AppState, Linking, Platform, Pressable, Share, StyleSheet, Text, View } from "react-native";
+import { Alert, AppState, Platform, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { createControlDispatcher } from "@/utils/dualmind-control-dispatcher";
 import { createSingleUseStatusGrant } from "@/utils/dualmind-status-grant";
 import { redactDiagnostics } from "@/utils/dualmind-control-protocol";
+
+type VisibleBrowserResult = { shown: boolean; returned: boolean; portClosed: boolean; passed: boolean };
+type VisibleBrowserBridge = {
+  startVisible(id: string): Promise<boolean>;
+  finishVisible(id: string): Promise<VisibleBrowserResult>;
+  cancelVisible(id: string): Promise<void>;
+};
+let nextVisibleBrowserAttempt = 0;
 
 function performanceSummary(logs: ReturnType<typeof getLogs>) {
   return logs.flatMap(entry => {
@@ -60,13 +67,13 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
       callbackAbort.current?.abort();
     };
   }, [screenFocused]);
-  const localBrowser = useRef<LoopbackBrowserQaBridge | null>(null);
+  const localBrowser = useRef<{ bridge: VisibleBrowserBridge; id: string } | null>(null);
   const [localBrowserPending, setLocalBrowserPending] = useState(false);
   useEffect(() => () => {
     localBrowserOwner.current = {};
-    const bridge = localBrowser.current;
+    const attempt = localBrowser.current;
     localBrowser.current = null;
-    if (bridge) void bridge.finish().catch(() => undefined);
+    if (attempt) void attempt.bridge.cancelVisible(attempt.id).catch(() => undefined);
   }, []);
   useLayoutEffect(() => {
     if (!browserCheckEnabled) return;
@@ -216,35 +223,54 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
   };
 
   const runLocalBrowserPortCheck = async () => {
-    if (!ledgerCheckEnabled || sharing.current || AppState.currentState !== "active") return;
+    if (!ledgerCheckEnabled || !screenFocused || sharing.current || AppState.currentState !== "active") return;
     const owner = localBrowserOwner.current;
     const live = () => localBrowserOwner.current === owner;
     sharing.current = true;
     setBusy(true);
     try {
-      if (localBrowser.current) {
-        const bridge = localBrowser.current;
+      const current = localBrowser.current;
+      if (current) {
+        const result = await current.bridge.finishVisible(current.id);
         localBrowser.current = null;
-        setLocalBrowserPending(false);
-        const returned = await bridge.finish();
-        if (live()) Alert.alert(
-          t("Возврат на локальный порт", "Return to local port"),
-          returned ? t("Тестовый возврат принят.", "Test return received.")
-            : t("Тестовый возврат не получен.", "No test return received."),
-        );
+        if (live()) {
+          setLocalBrowserPending(false);
+          const yesNo = (value: boolean) => value ? t("да", "yes") : t("нет", "no");
+          Alert.alert(
+            result.passed ? t("Проверка пройдена", "Check passed") : t("Проверка не пройдена", "Check did not pass"),
+            [
+              t("Показ вкладки", "Tab shown") + ": " + yesNo(result.shown),
+              t("Тестовый возврат", "Test return") + ": " + yesNo(result.returned),
+              t("Порт закрылся", "Port closed") + ": " + yesNo(result.portClosed),
+            ].join("\n"),
+          );
+        }
         return;
       }
-      const bridge = requireOptionalNativeModule<LoopbackBrowserQaBridge>("DualMindLoopbackBrowserQA");
-      if (!bridge) throw new Error("Local test not included");
-      await launchLoopbackBrowserQa(bridge, url => Linking.openURL(url), live);
+      const bridge = requireOptionalNativeModule<VisibleBrowserBridge>("DualMindLoopbackBrowserQA");
+      if (!bridge || typeof bridge.startVisible !== "function") throw new Error("Visible browser QA unavailable");
+      const id = String(++nextVisibleBrowserAttempt);
+      localBrowser.current = { bridge, id };
+      const dispatched = await bridge.startVisible(id);
       if (!live()) {
-        await bridge.finish();
+        await bridge.cancelVisible(id);
         return;
       }
-      localBrowser.current = bridge;
+      if (!dispatched) {
+        localBrowser.current = null;
+        Alert.alert(t("Проверка недоступна", "Check unavailable"),
+          t("Браузер не открыл тестовую вкладку Custom Tabs.", "The browser did not open a Custom Tab."));
+        return;
+      }
       setLocalBrowserPending(true);
     } catch {
-      if (live()) Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
+      const attempt = localBrowser.current;
+      localBrowser.current = null;
+      if (attempt) void attempt.bridge.cancelVisible(attempt.id).catch(() => undefined);
+      if (live()) {
+        setLocalBrowserPending(false);
+        Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
+      }
     } finally {
       if (live()) {
         sharing.current = false;

@@ -8,6 +8,7 @@ import java.util.concurrent.Executors
 
 class LoopbackBrowserQaModule : Module() {
   private val callbackCheck = LoopbackCallbackQaCheck()
+  private val visibleBrowser = LoopbackVisibleBrowser()
   private val session = LoopbackBrowserQa.Session()
   private val callbackLock = Any()
   private val callbackWorker = Executors.newSingleThreadExecutor()
@@ -45,6 +46,21 @@ class LoopbackBrowserQaModule : Module() {
     AsyncFunction("finish") {
       requireQa()
       session.finish()
+    }
+
+    AsyncFunction("startVisible") { id: String, promise: Promise ->
+      requireQa()
+      visibleBrowser.start(appContext.currentActivity, id) { promise.resolve(it) }
+    }
+
+    AsyncFunction("finishVisible") { id: String, promise: Promise ->
+      requireQa()
+      visibleBrowser.finish(id) { promise.resolve(it) }
+    }
+
+    AsyncFunction("cancelVisible") { id: String ->
+      requireQa()
+      visibleBrowser.cancel(id)
     }
 
     AsyncFunction("reserveCallbackCheck") {
@@ -92,6 +108,7 @@ class LoopbackBrowserQaModule : Module() {
     }
 
     OnDestroy {
+      visibleBrowser.destroy()
       synchronized(callbackLock) {
         destroyed = true
         callback = null

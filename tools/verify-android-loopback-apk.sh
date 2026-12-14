@@ -16,6 +16,8 @@ set -euo pipefail
     count++
     if ($4 == prefix "LoopbackBrowserQaModule;" quote) module++
     if ($4 == prefix "LoopbackBrowserQa;" quote) server++
+    if ($4 == prefix "LoopbackVisibleBrowser;" quote) visible++
+    if ($4 == prefix "LoopbackAndroidTabVisibility;" quote) tabCallback++
     if ($4 == prefix "LoopbackCallbackQaCheck;" quote) callback++
     if ($4 == prefix "LoopbackCallbackListener;" quote) listener++
     if ($4 == prefix "LoopbackCallbackRequest;" quote) parser++
@@ -24,7 +26,7 @@ set -euo pipefail
     if ($4 == prefix "ChatGptPlanRsaVerifier;" quote) rsa++
   }
   END {
-    if (!seen || (qa == 1 ? module != 1 || server != 1 || callback != 1 || listener != 1 || parser != 1 || lease != 1 || handle != 1 || rsa != 1 : count != 0)) {
+    if (!seen || (qa == 1 ? module != 1 || server != 1 || visible != 1 || tabCallback != 1 || callback != 1 || listener != 1 || parser != 1 || lease != 1 || handle != 1 || rsa != 1 : count != 0)) {
       printf "Loopback DEX mismatch: QA=%d, definitions=%d, QA classes=%d, module=%d, server=%d, callback=%d, listener=%d, parser=%d, lease=%d, handle=%d, rsa=%d\n", qa, seen, count, module, server, callback, listener, parser, lease, handle, rsa > "/dev/stderr"
       exit 1
     }
