@@ -2022,3 +2022,77 @@ test("AndroidX fixture: visibility from an old tab cannot open a newer attempt",
     fresh.control.cancel();
   }
 });
+
+test("foreground preparation and local tab handoff consume one synthetic return together", async () => {
+  const tabs = syntheticCustomTabs();
+  let opens = 0, binds = 0, reads = 0, closes = 0, callbacks = 0;
+  let byte = 30;
+  const now = () => 10_000;
+  const foreground = createForegroundChatGptConsent(async signal => {
+    assert.equal(signal.aborted, false);
+    binds++;
+    return {
+      listener: { address: "127.0.0.1", port: 43210, close: () => { closes++; } },
+      client: { kind: "register" },
+      crypto: { random32: () => new Uint8Array(32).fill(++byte),
+        sha256: async () => new Uint8Array(32).fill(7) },
+      now,
+    };
+  }, async () => {
+    reads++;
+    return "urn:uuid:12345678-1234-4222-8333-123456789abc";
+  });
+  let handoff;
+  try {
+    assert.equal(await foreground.beginFromPress(), undefined);
+    assert.deepEqual({ binds, reads }, { binds: 0, reads: 0 });
+    foreground.setForeground(true);
+    const prepared = await foreground.beginFromPress();
+    assert.ok(prepared);
+    const parsed = new URL(prepared.authorizationUrl).searchParams;
+    const url = parsed.get("redirect_uri") + "?" + new URLSearchParams({
+      state: parsed.get("state"), code: "synthetic-code", client_id: "fixture-client",
+    });
+    let deadlines = 0;
+    handoff = createMockBrowserHandoff({
+      attempt: { ...prepared, completeForExchange(value) {
+        callbacks++;
+        return prepared.completeForExchange(value);
+      } },
+      now, deadline: now() + 180_000,
+      launch(expected, acknowledge) {
+        assert.equal(expected, prepared.authorizationUrl);
+        opens++;
+        tabs.dispatch(acknowledge); // No browser intent, HTTP, or token exchange.
+      },
+      schedule(_expire, delay) {
+        assert.equal(delay, 180_000);
+        deadlines++;
+        return () => { deadlines--; };
+      },
+    });
+    handoff.setRouteFocused(true);
+    handoff.setAppActive(true);
+    assert.equal(opens, 0);
+    assert.equal(handoff.openFromPress(), true);
+    assert.equal(handoff.openFromPress(), false);
+    handoff.setAppActive(false);
+    tabs.emit(NAVIGATION_STARTED);
+    assert.equal(handoff.receiveCallback(url), undefined);
+    assert.equal(callbacks, 0);
+    tabs.emit(TAB_SHOWN);
+    const accepted = handoff.receiveCallback(url);
+    assert.equal(accepted?.callback.kind, "registration-candidate");
+    assert.equal(accepted.isCurrent(), true);
+    assert.equal(handoff.receiveCallback(url), undefined);
+    assert.deepEqual({ binds, reads, opens, closes, callbacks }, { binds: 1, reads: 1, opens: 1, closes: 1, callbacks: 1 });
+    foreground.setForeground(false);
+    assert.equal(accepted.isCurrent(), false);
+    handoff.setRouteFocused(false);
+    assert.equal(deadlines, 0);
+    assert.equal(closes, 1);
+  } finally {
+    handoff?.cancel();
+    foreground.cancel();
+  }
+});
