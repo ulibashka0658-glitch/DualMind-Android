@@ -2023,7 +2023,7 @@ test("AndroidX fixture: visibility from an old tab cannot open a newer attempt",
   }
 });
 
-test("foreground preparation and local tab handoff consume one synthetic return together", async () => {
+async function combinedForegroundTabHandoff(cancelBeforeShown) {
   const tabs = syntheticCustomTabs();
   let opens = 0, binds = 0, reads = 0, closes = 0, callbacks = 0;
   let byte = 30;
@@ -2080,6 +2080,20 @@ test("foreground preparation and local tab handoff consume one synthetic return 
     tabs.emit(NAVIGATION_STARTED);
     assert.equal(handoff.receiveCallback(url), undefined);
     assert.equal(callbacks, 0);
+    if (cancelBeforeShown) {
+      handoff.setRouteFocused(false);
+      tabs.emit(TAB_SHOWN);
+      assert.equal(handoff.receiveCallback(url), undefined);
+      assert.equal(handoff.openFromPress(), false);
+      assert.equal(deadlines, 0);
+      assert.deepEqual({ binds, reads, opens, closes, callbacks }, { binds: 1, reads: 1, opens: 1, closes: 1, callbacks: 0 });
+      const fresh = await foreground.beginFromPress();
+      assert.ok(fresh);
+      assert.notEqual(fresh.authorizationUrl, prepared.authorizationUrl);
+      fresh.cancel();
+      assert.deepEqual({ binds, reads, opens, closes, callbacks }, { binds: 2, reads: 2, opens: 1, closes: 2, callbacks: 0 });
+      return;
+    }
     tabs.emit(TAB_SHOWN);
     const accepted = handoff.receiveCallback(url);
     assert.equal(accepted?.callback.kind, "registration-candidate");
@@ -2095,4 +2109,9 @@ test("foreground preparation and local tab handoff consume one synthetic return 
     handoff?.cancel();
     foreground.cancel();
   }
-});
+}
+
+test("foreground preparation and local tab handoff consume one synthetic return together",
+  () => combinedForegroundTabHandoff(false));
+test("closing the prepared route before tab shown invalidates its delayed return",
+  () => combinedForegroundTabHandoff(true));
