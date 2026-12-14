@@ -1,4 +1,4 @@
-"""Classify two Android 15 shell PackageManager queries without logging components."""
+"""Classify Android shell browser and service queries without logging components."""
 import re
 import sys
 from pathlib import Path
@@ -33,14 +33,21 @@ def read_bounded(path: str) -> str:
         return stream.read(LIMIT + 1).decode("ascii")
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        return 2
+def read_result(path: str) -> str:
     try:
-        result = classify(*(read_bounded(path) for path in argv))
+        return read_bounded(path)
     except (OSError, UnicodeError):
-        result = "inconclusive"
-    print(f"Android Custom Tabs capability (shell): {result}")
+        return ""  # The classifier treats unavailable evidence as inconclusive.
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        return 2
+    https, loopback, services = (read_result(path) for path in argv)
+    print(
+        "Android Custom Tabs capability (shell): "
+        f"https={classify(https, services)} loopback={classify(loopback, services)}"
+    )
     return 0
 
 
