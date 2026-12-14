@@ -2089,8 +2089,19 @@ async function combinedForegroundTabHandoff(cancelBeforeShown) {
       assert.deepEqual({ binds, reads, opens, closes, callbacks }, { binds: 1, reads: 1, opens: 1, closes: 1, callbacks: 0 });
       const fresh = await foreground.beginFromPress();
       assert.ok(fresh);
-      assert.notEqual(fresh.authorizationUrl, prepared.authorizationUrl);
+      const freshParams = new URL(fresh.authorizationUrl).searchParams;
+      const freshReturn = state => freshParams.get("redirect_uri") + "?" + new URLSearchParams({
+        state, code: "synthetic-code", client_id: "fixture-client",
+      });
+      assert.notEqual(freshParams.get("state"), parsed.get("state"));
+      assert.throws(() => fresh.completeForExchange(freshReturn(parsed.get("state"))));
+      assert.equal(closes, 1);
+      const freshAccepted = fresh.completeForExchange(freshReturn(freshParams.get("state")));
+      assert.equal(freshAccepted.callback.kind, "registration-candidate");
+      assert.equal(freshAccepted.isCurrent(), true);
+      assert.throws(() => fresh.completeForExchange(freshReturn(freshParams.get("state"))));
       fresh.cancel();
+      assert.equal(freshAccepted.isCurrent(), false);
       assert.deepEqual({ binds, reads, opens, closes, callbacks }, { binds: 2, reads: 2, opens: 1, closes: 2, callbacks: 0 });
       return;
     }
