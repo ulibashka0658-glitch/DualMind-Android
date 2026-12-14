@@ -28,7 +28,20 @@ jobs:
             -o "$archive" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner .
+          # Suppress only these findings in the exact reviewed public-file blobs.
+          # Any edit invalidates its exception; new lines/credentials are never silently excluded.
+          ignore="$(mktemp "$RUNNER_TEMP/gitleaks-ignore.XXXXXX")"
+          if [[ "$(git hash-object com.danemadsen.maid.yml)" == a4d0339cac0597d6c5201fd027f7841c4350fb57 ]]; then
+            # F-Droid public APK signing-certificate fingerprint, not a signing key.
+            printf '%s\n' 'com.danemadsen.maid.yml:generic-api-key:853' >> "$ignore"
+          fi
+          if [[ "$(git hash-object tools/local-dialogue/expo-rsa-catalog-public-fixture.ts)" == 72be0539bf7d3a7ea21cccec369b6f6dee49acd8 ]]; then
+            # Public synthetic fixture JWTs. Its test signing key was discarded.
+            printf '%s\n' 'tools/local-dialogue/expo-rsa-catalog-public-fixture.ts:jwt:4' \
+              'tools/local-dialogue/expo-rsa-catalog-public-fixture.ts:jwt:5' \
+              'tools/local-dialogue/expo-rsa-catalog-public-fixture.ts:jwt:6' >> "$ignore"
+          fi
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --ignore-gitleaks-allow --gitleaks-ignore-path "$ignore" --no-banner .
       - name: Check source with repository-owned Semgrep rules
         if: success() || failure()
         run: |
