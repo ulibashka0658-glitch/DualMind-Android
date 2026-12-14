@@ -45,7 +45,17 @@ async function verifyFixture(signal: AbortSignal) {
   if (signal.aborted) return;
   mark("consent-preflight-verified");
   await checkIsolatedSecureStore(signal, randomUUID);
-  if (!signal.aborted) mark("secure-store-verified");
+  if (signal.aborted) return;
+  const { checkAppCustomTabs } = await import("./tools/local-dialogue/expo-rsa-tabs-qa");
+  if (signal.aborted) return;
+  const capability = await checkAppCustomTabs(async () => {
+    const { getCustomTabsSupportingBrowsersAsync } = await import("expo-web-browser");
+    if (signal.aborted) return null;
+    return getCustomTabsSupportingBrowsersAsync();
+  });
+  if (signal.aborted) return;
+  console.info("DUALMIND_CI_ANDROID_TABS_V1 " + capability);
+  mark("secure-store-verified");
 }
 
 async function checkIsolatedSecureStore(signal: AbortSignal, randomUUID: () => string) {

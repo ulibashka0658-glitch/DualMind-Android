@@ -266,6 +266,12 @@ def expo_rsa_phases(log, pid):
     return re.findall(prefix + rf"({labels})[ \t]*$", log, re.M)
 
 
+def expo_app_tabs_capability(log, pid):
+    prefix = rf"^[ID]/ReactNativeJS\(\s*{re.escape(pid)}\):[ \t]*DUALMIND_CI_ANDROID_TABS_V1 "
+    matches = re.findall(prefix + r"(candidate-present|no-candidate|inconclusive)[ \t]*$", log, re.M)
+    return matches[0] if len(matches) == 1 else None
+
+
 def expo_rsa_activity_state(pid):
     """Report only allowlisted lifecycle stages for the exact QA PID and Activity."""
     if not pid:
@@ -360,6 +366,10 @@ def check_expo_rsa_runtime():
                 phases = expo_rsa_phases(log, pid)
                 budget.observe(time.monotonic(), native_rsa_markers(log, pid), phases)
                 if phases == expected:
+                    capability = expo_app_tabs_capability(log, pid)
+                    if capability is None:
+                        raise RuntimeError("Missing or repeated isolated Expo app Custom Tabs marker")
+                    print(f"Android Custom Tabs capability (Expo app HTTPS): {capability}", flush=True)
                     log_expo_rsa_startup(pid)
                     print("PASS: isolated Expo RSA and two authorized offline turns preserved synthetic context", flush=True)
                     print("PASS: isolated Expo OAuth cancellation released a stalled offline token reader", flush=True)

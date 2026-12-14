@@ -11,6 +11,13 @@ import android_qa_emulator_smoke as smoke
 
 
 class AndroidRsaRuntimeTest(unittest.TestCase):
+    def test_app_tabs_marker_is_strict_and_bound_to_the_qa_process(self):
+        hit = "I/ReactNativeJS( 123): DUALMIND_CI_ANDROID_TABS_V1 candidate-present"
+        other = hit.replace("123", "456")
+        self.assertEqual(smoke.expo_app_tabs_capability(other + "\n" + hit, "123"), "candidate-present")
+        for log in (other, hit + " extra", hit + "\n" + hit, hit.replace("candidate-present", "local.qa.browser")):
+            self.assertIsNone(smoke.expo_app_tabs_capability(log, "123"))
+
     def test_requires_exact_marker_from_fixture_in_the_installed_qa_apk(self):
         path = "/data/app/~~isolated=/com.danemadsen.maid.qa-qa_123=/base.apk"
         hit = "DUALMIND_CI_RSA_ART_V1 accepted-and-rejected"
@@ -64,10 +71,12 @@ class AndroidRsaRuntimeTest(unittest.TestCase):
                     "verified", "catalog-continuity-verified", "oauth-cancel-verified",
                     "consent-preflight-verified", "secure-store-verified"]
         foreign = log(43, ["failed"])
+        capability = "I/ReactNativeJS( 42): DUALMIND_CI_ANDROID_TABS_V1 no-candidate"
         with patch.object(smoke, "adb", side_effect=["Starting: Intent {}\n", "42\n",
-                                                     log(42, expected) + "\n" + foreign, "", ""]) as command:
+                                                     log(42, expected) + "\n" + capability + "\n" + foreign, "", ""]) as command:
             with redirect_stdout(io.StringIO()) as output:
                 smoke.check_expo_rsa_runtime()
+            self.assertIn("Expo app HTTPS): no-candidate", output.getvalue())
             self.assertIn("two authorized offline turns", output.getvalue())
             self.assertIn("OAuth cancellation released a stalled offline token reader", output.getvalue())
             self.assertIn("consent preflight refused automatic and stale attempts", output.getvalue())
