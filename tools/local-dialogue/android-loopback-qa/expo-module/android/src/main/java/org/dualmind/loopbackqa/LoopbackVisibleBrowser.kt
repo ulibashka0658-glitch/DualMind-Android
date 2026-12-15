@@ -41,16 +41,28 @@ internal class LoopbackVisibleBrowser {
       override fun onCustomTabsServiceConnected(name: ComponentName, client: CustomTabsClient) {
         if (current !== this@Attempt || released) return
         val activity = owner.get()
-        val left = cutoff - SystemClock.elapsedRealtime()
-        if (activity == null || activity.isFinishing || activity.isDestroyed || left <= 0) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed ||
+          cutoff - SystemClock.elapsedRealtime() <= 0
+        ) {
           fail(this@Attempt)
           return
         }
         try {
           val tab = client.newSession(callback) ?: error("No Custom Tabs session")
+          val left = cutoff - SystemClock.elapsedRealtime()
+          if (left <= 0) {
+            fail(this@Attempt)
+            return
+          }
           val local = LoopbackBrowserQa(left.toInt(), true)
           fixture = local
-          CustomTabsIntent.Builder(tab).build().launchUrl(activity, Uri.parse(local.start().toString()))
+          val browserIntent = CustomTabsIntent.Builder(tab).build()
+          val uri = Uri.parse(local.start().toString())
+          if (cutoff - SystemClock.elapsedRealtime() <= 0) {
+            fail(this@Attempt)
+            return
+          }
+          browserIntent.launchUrl(activity, uri)
           dispatched = true
           callback.recordDispatch(true)
           complete(true)
