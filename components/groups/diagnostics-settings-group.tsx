@@ -22,6 +22,7 @@ type VisibleBrowserResult = { shown: boolean; returned: boolean; portClosed: boo
 type VisibleBrowserBridge = {
   startVisible(id: string): Promise<boolean>;
   finishVisible(id: string): Promise<VisibleBrowserResult>;
+  observeVisible?(id: string): Promise<{ available: boolean; portClosed: boolean; closedOffsetMs: number | null }>;
   cancelVisible(id: string): Promise<void>;
 };
 let nextVisibleBrowserAttempt = 0;
@@ -273,6 +274,40 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
       }
     } finally {
       if (live()) {
+        sharing.current = false;
+        setBusy(false);
+      }
+    }
+  };
+
+  const observeLocalBrowserPort = async () => {
+    const current = localBrowser.current;
+    if (!ledgerCheckEnabled || !localBrowserPending || !current || sharing.current ||
+        !callbackScreenFocused.current || AppState.currentState !== "active") return;
+    const owner = localBrowserOwner.current;
+    const presentation = ledgerPresentation.current;
+    const canPresent = () => localBrowserOwner.current === owner && localBrowser.current === current &&
+      callbackScreenFocused.current && ledgerPresentation.current === presentation && AppState.currentState === "active";
+    sharing.current = true;
+    setBusy(true);
+    try {
+      if (typeof current.bridge.observeVisible !== "function") throw new Error("Port snapshot unavailable");
+      const snapshot = await current.bridge.observeVisible(current.id);
+      if (!canPresent()) return;
+      const offset = snapshot?.closedOffsetMs;
+      if (snapshot?.available !== true) throw new Error("Port snapshot unavailable");
+      const detail = snapshot.portClosed === true && typeof offset === "number" && Number.isFinite(offset)
+        ? t("Порт закрыт. Время относительно срока", "Port closed. Time relative to deadline") + ": " + offset.toFixed(3) + " ms"
+        : snapshot.portClosed === false && offset === null
+          ? t("Закрытие порта пока не зафиксировано.", "Port closure has not been recorded yet.")
+          : null;
+      if (!detail) throw new Error("Invalid port snapshot");
+      Alert.alert(t("Состояние порта QA", "QA port status"), detail);
+    } catch {
+      if (canPresent()) Alert.alert(t("Состояние порта QA", "QA port status"),
+        t("Не удалось прочитать состояние порта.", "Could not read the port status."));
+    } finally {
+      if (localBrowserOwner.current === owner) {
         sharing.current = false;
         setBusy(false);
       }
@@ -638,6 +673,12 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
               <Text style={styles.buttonText}>{localBrowserPending
                 ? t("Проверить возврат и закрыть тест", "Check return and close test")
                 : t("Открыть локальный тест в браузере", "Open local test in browser")}</Text>
+            </Pressable>
+          )}
+          {ledgerCheckEnabled && localBrowserPending && (
+            <Pressable testID="dualmind-browser-qa-observe" accessibilityRole="button" disabled={busy}
+              onPress={observeLocalBrowserPort} style={styles.button}>
+              <Text style={styles.buttonText}>{t("Посмотреть состояние порта без завершения", "View port status without finishing")}</Text>
             </Pressable>
           )}
           {ledgerCheckEnabled && (
