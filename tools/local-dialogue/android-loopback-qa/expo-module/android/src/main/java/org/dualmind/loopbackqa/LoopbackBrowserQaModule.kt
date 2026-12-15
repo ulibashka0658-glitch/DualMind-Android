@@ -53,6 +53,11 @@ class LoopbackBrowserQaModule : Module() {
       visibleBrowser.start(appContext.currentActivity, id) { promise.resolve(it) }
     }
 
+    AsyncFunction("observeVisible") { id: String, promise: Promise ->
+      requireQa()
+      visibleBrowser.observe(id) { promise.resolve(it) }
+    }
+
     AsyncFunction("finishVisible") { id: String, promise: Promise ->
       requireQa()
       visibleBrowser.finish(id) { promise.resolve(it) }

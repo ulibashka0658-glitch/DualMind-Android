@@ -124,6 +124,24 @@ internal class LoopbackVisibleBrowser {
     }
   }
 
+  /** Read the current attempt without releasing it or exposing its callback. */
+  fun observe(id: String, resolve: (Map<String, Any?>) -> Unit) {
+    main.post {
+      val attempt = current?.takeIf { it.id == id }
+      val closedAt = attempt?.fixture?.listenerClosedAtNanos()?.takeIf { it != 0L }
+      val offsetMs = if (attempt != null && closedAt != null) {
+        (closedAt - attempt.cutoff * 1_000_000L) / 1_000_000.0
+      } else {
+        null
+      }
+      resolve(mapOf(
+        "available" to (attempt?.fixture != null),
+        "portClosed" to (closedAt != null),
+        "closedOffsetMs" to offsetMs,
+      ))
+    }
+  }
+
   fun finish(id: String, resolve: (Map<String, Boolean>) -> Unit) {
     main.post {
       val attempt = current?.takeIf { it.id == id }
