@@ -178,11 +178,18 @@ class LoopbackBrowserQaSmoke {
             require(((a == 200 && b == 400) || (a == 400 && b == 200)) && qa.returned());
             require(get(http, callback).statusCode() == 400);
         }
-        try (LoopbackBrowserQa expiring = new LoopbackBrowserQa(120)) {
+        try (LoopbackBrowserQa expiring = new LoopbackBrowserQa(120, true)) {
+            URI oldPage = expiring.start();
             long until = System.nanoTime() + 1_000_000_000L;
             while (!expiring.isClosed() && System.nanoTime() < until) Thread.sleep(10);
-            require(expiring.isClosed() && !expiring.returned());
+            require(expiring.isClosed() && !expiring.returned() && !expiring.completedReturn());
+            require(expiring.completedReturnAtNanos() == 0);
+            try {
+                get(http, oldPage);
+                throw new AssertionError("Listener was still reachable after expiry");
+            } catch (java.net.ConnectException expected) { /* Port already closed. */ }
         }
+        System.out.println("PASS: expired browser fixture closes its port without recording a return");
         try (LoopbackBrowserQa closing = new LoopbackBrowserQa(7000);
              Socket partial = new Socket("127.0.0.1", closing.start().getPort())) {
             send(partial, "GET /auth/callback?");
