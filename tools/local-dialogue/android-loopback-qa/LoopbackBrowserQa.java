@@ -20,6 +20,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
     private boolean closing, didReturn, delivered;
     private long acceptedAtNanos;
     private boolean closedAfterDeliveredReturn;
+    private long listenerClosedAtNanos;
     private final boolean closeAfterReturn;
     private final String state, host;
     private final long deadline;
@@ -68,6 +69,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
     void stop() throws IOException { stopSockets(); }
     boolean hasActiveConnection() { synchronized (lifecycle) { return active != null; } }
     boolean isClosed() { return server.isClosed(); }
+    long listenerClosedAtNanos() { synchronized (lifecycle) { return listenerClosedAtNanos; } }
 
     // Owns one result until it is collected, even if the listener has expired.
     static final class Session implements AutoCloseable {
@@ -184,8 +186,12 @@ final class LoopbackBrowserQa implements AutoCloseable {
     private void stopSockets() throws IOException {
         synchronized (lifecycle) {
             closing = true;
-            try { server.close(); }
-            finally { if (active != null) active.close(); }
+            try {
+                if (!server.isClosed()) {
+                    server.close();
+                    listenerClosedAtNanos = now.getAsLong();
+                }
+            } finally { if (active != null) active.close(); }
         }
     }
 

@@ -107,6 +107,7 @@ class LoopbackBrowserQaSmoke {
         java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(cutoff / 2);
         try (LoopbackBrowserQa qa = new LoopbackBrowserQa(cutoff, true, clock::get)) {
             URI uri = qa.start();
+            require(!qa.isClosed() && qa.listenerClosedAtNanos() == 0L);
             try (Socket client = new Socket("127.0.0.1", uri.getPort())) {
                 client.setSoTimeout(2000);
                 String state = uri.getPath().substring("/qa-start/".length());
@@ -122,6 +123,10 @@ class LoopbackBrowserQaSmoke {
             while (!qa.isClosed() && System.nanoTime() < waitUntil) Thread.sleep(2);
             require(qa.isClosed() && qa.returned() == expected && qa.completedReturn() == expected);
             require(qa.completedReturnAtNanos() == (expected ? cutoff + offsetNanos : 0L));
+            require(qa.listenerClosedAtNanos() == cutoff + offsetNanos);
+            clock.incrementAndGet();
+            qa.close();
+            require(qa.listenerClosedAtNanos() == cutoff + offsetNanos);
             try (Socket unexpected = new Socket("127.0.0.1", uri.getPort())) {
                 throw new AssertionError("Port still listening");
             } catch (java.net.ConnectException expectedClosed) { /* Refused after success or expiry. */ }
