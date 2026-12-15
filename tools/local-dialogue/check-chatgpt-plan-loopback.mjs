@@ -2028,6 +2028,7 @@ async function combinedForegroundTabHandoff(endBeforeShown) {
   let opens = 0, binds = 0, reads = 0, closes = 0, callbacks = 0;
   let byte = 30, time = 10_000;
   const now = () => time;
+  const deadline = now() + 180_000;
   const foreground = createForegroundChatGptConsent(async signal => {
     assert.equal(signal.aborted, false);
     binds++;
@@ -2049,6 +2050,7 @@ async function combinedForegroundTabHandoff(endBeforeShown) {
     foreground.setForeground(true);
     const prepared = await foreground.beginFromPress();
     assert.ok(prepared);
+    time += 3_500; // Elapsed preparation/transition time is not a new browser budget.
     const parsed = new URL(prepared.authorizationUrl).searchParams;
     const url = parsed.get("redirect_uri") + "?" + new URLSearchParams({
       state: parsed.get("state"), code: "synthetic-code", client_id: "fixture-client",
@@ -2059,14 +2061,14 @@ async function combinedForegroundTabHandoff(endBeforeShown) {
         callbacks++;
         return prepared.completeForExchange(value);
       } },
-      now, deadline: now() + 180_000,
+      now, deadline,
       launch(expected, acknowledge) {
         assert.equal(expected, prepared.authorizationUrl);
         opens++;
         tabs.dispatch(acknowledge); // No browser intent, HTTP, or token exchange.
       },
       schedule(_expire, delay) {
-        assert.equal(delay, 180_000);
+        assert.equal(delay, 176_500);
         deadlines++;
         return () => { deadlines--; };
       },
@@ -2081,7 +2083,7 @@ async function combinedForegroundTabHandoff(endBeforeShown) {
     assert.equal(handoff.receiveCallback(url), undefined);
     assert.equal(callbacks, 0);
     if (endBeforeShown) {
-      if (endBeforeShown === "deadline") time += 180_000; // Do not run the scheduled callback.
+      if (endBeforeShown === "deadline") time = deadline; // Do not run the scheduled callback.
       else handoff.setRouteFocused(false);
       tabs.emit(TAB_SHOWN);
       assert.equal(handoff.receiveCallback(url), undefined);
