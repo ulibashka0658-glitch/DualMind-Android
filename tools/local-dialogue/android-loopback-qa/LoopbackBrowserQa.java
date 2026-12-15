@@ -29,10 +29,22 @@ final class LoopbackBrowserQa implements AutoCloseable {
         this(lifetimeMs, false);
     }
 
+    private final java.util.function.LongSupplier now;
+
     LoopbackBrowserQa(int lifetimeMs, boolean closeAfterReturn) throws IOException {
-        this.closeAfterReturn = closeAfterReturn;
+        this(deadlineFrom(lifetimeMs), closeAfterReturn, System::nanoTime);
+    }
+
+    private static long deadlineFrom(int lifetimeMs) {
         if (lifetimeMs < 1 || lifetimeMs > 20000) throw new IllegalArgumentException("Invalid lifetime");
-        deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lifetimeMs);
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lifetimeMs);
+    }
+
+    LoopbackBrowserQa(long cutoffNanos, boolean closeAfterReturn, java.util.function.LongSupplier now) throws IOException {
+        this.closeAfterReturn = closeAfterReturn;
+        this.now = now;
+        this.deadline = cutoffNanos;
+        remaining(deadline);
         byte[] random = new byte[16];
         new SecureRandom().nextBytes(random);
         StringBuilder key = new StringBuilder(32);
@@ -92,8 +104,8 @@ final class LoopbackBrowserQa implements AutoCloseable {
         }
     }
 
-    private static int remaining(long end) throws SocketTimeoutException {
-        long left = end - System.nanoTime();
+    private int remaining(long end) throws SocketTimeoutException {
+        long left = end - now.getAsLong();
         if (left <= 0) throw new SocketTimeoutException();
         return (int) Math.max(1, TimeUnit.NANOSECONDS.toMillis(left));
     }
@@ -125,7 +137,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
     }
 
     private void handle(Socket socket) throws IOException {
-        long cutoff = Math.min(deadline, System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
+        long cutoff = Math.min(deadline, now.getAsLong() + TimeUnit.SECONDS.toNanos(2));
         InputStream input = new BufferedInputStream(socket.getInputStream());
         ByteArrayOutputStream data = new ByteArrayOutputStream();
         int tail = 0;
@@ -161,8 +173,9 @@ final class LoopbackBrowserQa implements AutoCloseable {
 
     private boolean acceptReturn() {
         synchronized (lifecycle) {
-            if (closing || didReturn || deadline - System.nanoTime() <= 0) return false;
-            acceptedAtNanos = System.nanoTime();
+            long observed = now.getAsLong();
+            if (closing || didReturn || deadline - observed <= 0) return false;
+            acceptedAtNanos = observed;
             didReturn = true;
             return true;
         }

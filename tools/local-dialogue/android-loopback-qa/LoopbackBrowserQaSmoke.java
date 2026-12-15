@@ -102,7 +102,36 @@ class LoopbackBrowserQaSmoke {
         }
         System.out.println("PASS: browser fixture confirms one flushed response and closes its port");
     }
+    private static void verifySharedDeadline(long offsetNanos, boolean expected) throws Exception {
+        long cutoff = TimeUnit.SECONDS.toNanos(2);
+        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(cutoff / 2);
+        try (LoopbackBrowserQa qa = new LoopbackBrowserQa(cutoff, true, clock::get)) {
+            URI uri = qa.start();
+            try (Socket client = new Socket("127.0.0.1", uri.getPort())) {
+                client.setSoTimeout(2000);
+                String state = uri.getPath().substring("/qa-start/".length());
+                send(client, "GET /auth/callback?qa_state=" + state + " HTTP/1.1\r\nHost: "
+                        + uri.getAuthority() + "\r\n\r");
+                awaitActive(qa);
+                clock.set(cutoff + offsetNanos);
+                send(client, "\n");
+                String response = new String(client.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+                require(response.startsWith("HTTP/1.1 200") == expected);
+            }
+            long waitUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (!qa.isClosed() && System.nanoTime() < waitUntil) Thread.sleep(2);
+            require(qa.isClosed() && qa.returned() == expected && qa.completedReturn() == expected);
+            require(qa.completedReturnAtNanos() == (expected ? cutoff + offsetNanos : 0L));
+            try (Socket unexpected = new Socket("127.0.0.1", uri.getPort())) {
+                throw new AssertionError("Port still listening");
+            } catch (java.net.ConnectException expectedClosed) { /* Refused after success or expiry. */ }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        verifySharedDeadline(-1L, true);
+        verifySharedDeadline(0L, false);
+        System.out.println("PASS: shared deadline accepts one return before cutoff and rejects exact cutoff");
         LoopbackCallbackRequestSmoke.run();
         LoopbackCallbackListenerSmoke.run();
         LoopbackCallbackLeaseSmoke.run();

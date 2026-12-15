@@ -24,7 +24,7 @@ internal class LoopbackVisibleBrowser {
     val owner = WeakReference(activity)
     val cutoff = SystemClock.elapsedRealtime() + 20_000
     val shownAt = AtomicLong(0)
-    val callback = LoopbackAndroidTabVisibility(cutoff) { shownAt.compareAndSet(0, System.nanoTime()) }
+    val callback = LoopbackAndroidTabVisibility(cutoff) { shownAt.compareAndSet(0, SystemClock.elapsedRealtimeNanos()) }
     var fixture: LoopbackBrowserQa? = null
     var bound = false
     var released = false
@@ -54,7 +54,7 @@ internal class LoopbackVisibleBrowser {
             fail(this@Attempt)
             return
           }
-          val local = LoopbackBrowserQa(left.toInt(), true)
+          val local = LoopbackBrowserQa(cutoff * 1_000_000L, true, SystemClock::elapsedRealtimeNanos)
           fixture = local
           val browserIntent = CustomTabsIntent.Builder(tab).build()
           val uri = Uri.parse(local.start().toString())
