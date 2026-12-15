@@ -32,6 +32,7 @@ final class LoopbackBrowserQa implements AutoCloseable {
     LoopbackBrowserQa(int lifetimeMs, boolean closeAfterReturn) throws IOException {
         this.closeAfterReturn = closeAfterReturn;
         if (lifetimeMs < 1 || lifetimeMs > 20000) throw new IllegalArgumentException("Invalid lifetime");
+        deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lifetimeMs);
         byte[] random = new byte[16];
         new SecureRandom().nextBytes(random);
         StringBuilder key = new StringBuilder(32);
@@ -43,7 +44,6 @@ final class LoopbackBrowserQa implements AutoCloseable {
         try { server.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127,0,0,1}), 0), 4); }
         catch (IOException e) { server.close(); throw e; }
         host = "127.0.0.1:" + server.getLocalPort();
-        deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lifetimeMs);
         worker = new Thread(this::serve, "dualmind-browser-fixture");
         worker.setDaemon(true);
         worker.start();
