@@ -58,6 +58,7 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
   const fieldQa = ledgerCheckEnabled ? getFieldQaRunner() : null;
   const ledgerPresentation = useRef(0);
   const localBrowserOwner = useRef<object>({});
+  const localBrowserFocusGeneration = useRef(0);
   const callbackAbort = useRef<AbortController | null>(null);
   const callbackScreenFocused = useRef(false);
   useLayoutEffect(() => {
@@ -65,6 +66,7 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
     if (!screenFocused) callbackAbort.current?.abort();
     return () => {
       callbackScreenFocused.current = false;
+      localBrowserFocusGeneration.current++;
       callbackAbort.current?.abort();
     };
   }, [screenFocused]);
@@ -286,8 +288,9 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
         !callbackScreenFocused.current || AppState.currentState !== "active") return;
     const owner = localBrowserOwner.current;
     const presentation = ledgerPresentation.current;
+    const focusGeneration = localBrowserFocusGeneration.current;
     const canPresent = () => localBrowserOwner.current === owner && localBrowser.current === current &&
-      callbackScreenFocused.current && ledgerPresentation.current === presentation && AppState.currentState === "active";
+      localBrowserFocusGeneration.current === focusGeneration && callbackScreenFocused.current && ledgerPresentation.current === presentation && AppState.currentState === "active";
     sharing.current = true;
     setBusy(true);
     try {

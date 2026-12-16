@@ -409,7 +409,7 @@ test("field QA cancels on route blur and only a fresh press may display success"
   }
 });
 
-test.each(["focused", "blur"] as const)("browser QA observes without finishing (%s)", async mode => {
+test.each(["focused", "blur", "blur-refocus"] as const)("browser QA observes without finishing (%s)", async mode => {
   mockApplicationId = "com.danemadsen.maid.qa";
   jest.replaceProperty(Platform, "OS", "android");
   const currentState = Object.getOwnPropertyDescriptor(AppState, "currentState");
@@ -434,13 +434,14 @@ test.each(["focused", "blur"] as const)("browser QA observes without finishing (
     fireEvent.press(screen.getByTestId("dualmind-browser-qa-observe"));
     expect(bridge.observeVisible).toHaveBeenCalledTimes(1);
     expect(bridge.observeVisible).toHaveBeenCalledWith(id);
-    if (mode === "blur") screen.rerender(<DiagnosticsSettingsGroup screenFocused={false} />);
+    if (mode !== "focused") screen.rerender(<DiagnosticsSettingsGroup screenFocused={false} />);
+    if (mode === "blur-refocus") screen.rerender(<DiagnosticsSettingsGroup screenFocused />);
     await act(async () => { deliver({ available: true, portClosed: false, closedOffsetMs: null }); });
     expect(bridge.finishVisible).not.toHaveBeenCalled();
     expect(bridge.cancelVisible).not.toHaveBeenCalled();
-    if (mode === "blur") {
+    if (mode !== "focused") {
       expect(alert).not.toHaveBeenCalled();
-      screen.rerender(<DiagnosticsSettingsGroup screenFocused />);
+      if (mode === "blur") screen.rerender(<DiagnosticsSettingsGroup screenFocused />);
     } else {
       expect(alert).toHaveBeenCalledTimes(1);
       expect(alert).toHaveBeenCalledWith("QA port status", "Port closure has not been recorded yet.");
