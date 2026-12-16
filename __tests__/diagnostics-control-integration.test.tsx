@@ -9,6 +9,17 @@ jest.mock("@/context/language-model/loopback-callback-qa-check", () => ({
   runLoopbackCallbackQaCheck: jest.fn(),
 }));
 
+let mockBrowserQaBridge: object | null = null;
+jest.mock("expo-modules-core", () => {
+  const actual = jest.requireActual("expo-modules-core");
+  return {
+    ...actual,
+    requireOptionalNativeModule: (name: string) => name === "DualMindLoopbackBrowserQA"
+      ? mockBrowserQaBridge
+      : actual.requireOptionalNativeModule(name),
+  };
+});
+
 let mockTextQaAvailable = false;
 const mockRunTextQa = jest.fn<Promise<void>, [AbortSignal]>();
 jest.mock("@/context/language-model/chatgpt-plan-text-qa-entry", () => ({
@@ -393,6 +404,52 @@ test("field QA cancels on route blur and only a fresh press may display success"
     expect(browser).not.toHaveBeenCalled();
     expect(mockRunTextQa).not.toHaveBeenCalled();
   } finally {
+    if (currentState) Object.defineProperty(AppState, "currentState", currentState);
+    else Reflect.deleteProperty(AppState, "currentState");
+  }
+});
+
+test.each(["focused", "blur"] as const)("browser QA observes without finishing (%s)", async mode => {
+  mockApplicationId = "com.danemadsen.maid.qa";
+  jest.replaceProperty(Platform, "OS", "android");
+  const currentState = Object.getOwnPropertyDescriptor(AppState, "currentState");
+  Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });
+  try {
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    type Snapshot = { available: boolean; portClosed: boolean; closedOffsetMs: number | null };
+    let deliver!: (snapshot: Snapshot) => void;
+    const bridge = {
+      startVisible: jest.fn(async (_id: string) => true),
+      finishVisible: jest.fn(async (_id: string) => ({ shown: true, returned: true, portClosed: true, passed: true })),
+      observeVisible: jest.fn((_id: string) => new Promise<Snapshot>(resolve => { deliver = resolve; })),
+      cancelVisible: jest.fn(async (_id: string) => {}),
+    };
+    mockBrowserQaBridge = bridge;
+    const screen = render(<DiagnosticsSettingsGroup screenFocused />);
+    fireEvent.press(screen.getByText("Expand"));
+    expect(screen.queryByTestId("dualmind-browser-qa-observe")).toBeNull();
+    await act(async () => { fireEvent.press(screen.getByTestId("dualmind-browser-qa-open")); });
+    expect(bridge.startVisible).toHaveBeenCalledTimes(1);
+    const id = bridge.startVisible.mock.calls[0][0];
+    fireEvent.press(screen.getByTestId("dualmind-browser-qa-observe"));
+    expect(bridge.observeVisible).toHaveBeenCalledTimes(1);
+    expect(bridge.observeVisible).toHaveBeenCalledWith(id);
+    if (mode === "blur") screen.rerender(<DiagnosticsSettingsGroup screenFocused={false} />);
+    await act(async () => { deliver({ available: true, portClosed: false, closedOffsetMs: null }); });
+    expect(bridge.finishVisible).not.toHaveBeenCalled();
+    expect(bridge.cancelVisible).not.toHaveBeenCalled();
+    if (mode === "blur") {
+      expect(alert).not.toHaveBeenCalled();
+      screen.rerender(<DiagnosticsSettingsGroup screenFocused />);
+    } else {
+      expect(alert).toHaveBeenCalledTimes(1);
+      expect(alert).toHaveBeenCalledWith("QA port status", "Port closure has not been recorded yet.");
+    }
+    await act(async () => { fireEvent.press(screen.getByTestId("dualmind-browser-qa-result")); });
+    expect(bridge.finishVisible).toHaveBeenCalledTimes(1);
+    expect(bridge.finishVisible).toHaveBeenCalledWith(id);
+  } finally {
+    mockBrowserQaBridge = null;
     if (currentState) Object.defineProperty(AppState, "currentState", currentState);
     else Reflect.deleteProperty(AppState, "currentState");
   }
