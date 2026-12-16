@@ -446,6 +446,18 @@ test.each(["focused", "blur", "blur-refocus"] as const)("browser QA observes wit
       expect(alert).toHaveBeenCalledTimes(1);
       expect(alert).toHaveBeenCalledWith("QA port status", "Port closure has not been recorded yet.");
     }
+    if (mode === "blur-refocus") {
+      const deliverStale = deliver;
+      fireEvent.press(screen.getByTestId("dualmind-browser-qa-observe"));
+      expect(bridge.observeVisible).toHaveBeenCalledTimes(2);
+      expect(bridge.observeVisible).toHaveBeenNthCalledWith(2, id);
+      expect(deliver).not.toBe(deliverStale);
+      await act(async () => { deliver({ available: true, portClosed: true, closedOffsetMs: 1.25 }); });
+      expect(alert).toHaveBeenCalledTimes(1);
+      expect(alert).toHaveBeenCalledWith("QA port status", "Port closed. Time relative to deadline: 1.250 ms");
+      expect(bridge.finishVisible).not.toHaveBeenCalled();
+      expect(bridge.cancelVisible).not.toHaveBeenCalled();
+    }
     await act(async () => { fireEvent.press(screen.getByTestId("dualmind-browser-qa-result")); });
     expect(bridge.finishVisible).toHaveBeenCalledTimes(1);
     expect(bridge.finishVisible).toHaveBeenCalledWith(id);
