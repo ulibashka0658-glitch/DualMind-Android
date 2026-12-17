@@ -2032,6 +2032,7 @@ async function combinedForegroundTabHandoff(endBeforeShown) {
   const foreground = createForegroundChatGptConsent(async signal => {
     assert.equal(signal.aborted, false);
     binds++;
+    if (endBeforeShown === "bind deadline") time = deadline;
     return {
       listener: { address: "127.0.0.1", port: 43210, close: () => { closes++; } },
       client: { kind: "register" },
@@ -2050,6 +2051,21 @@ async function combinedForegroundTabHandoff(endBeforeShown) {
     foreground.setForeground(true);
     const prepared = await foreground.beginFromPress();
     assert.ok(prepared);
+    if (endBeforeShown === "bind deadline") {
+      let timers = 0;
+      handoff = createMockBrowserHandoff({
+        attempt: prepared, now, deadline,
+        launch() { opens++; },
+        schedule() { timers++; return () => {}; },
+      });
+      handoff.setRouteFocused(true);
+      handoff.setAppActive(true);
+      assert.equal(handoff.openFromPress(), false);
+      assert.deepEqual({ binds, opens, closes, timers }, { binds: 1, opens: 0, closes: 1, timers: 0 });
+      handoff.cancel();
+      assert.equal(closes, 1);
+      return;
+    }
     time += 3_500; // Elapsed preparation/transition time is not a new browser budget.
     const parsed = new URL(prepared.authorizationUrl).searchParams;
     const url = parsed.get("redirect_uri") + "?" + new URLSearchParams({
@@ -2131,3 +2147,6 @@ test("closing the prepared route before tab shown invalidates its delayed return
   () => combinedForegroundTabHandoff("route closed"));
 test("prepared QA rejects tab shown at the original deadline even before its timer runs",
   () => combinedForegroundTabHandoff("deadline"));
+
+test("mock tab never dispatches when consent binding uses the full original budget",
+  () => combinedForegroundTabHandoff("bind deadline"));
