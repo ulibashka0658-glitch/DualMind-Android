@@ -134,6 +134,14 @@ class LoopbackBrowserQaSmoke {
     }
 
     public static void main(String[] args) throws Exception {
+        var queuedBudget = new LoopbackBrowserQa.StartBudget(10_000L);
+        require(queuedBudget.cutoffMillis() == 30_000L);
+        require(queuedBudget.remainingMillis(29_999L) == 1L);
+        require(!queuedBudget.expired(29_999L));
+        require(queuedBudget.expired(30_000L));
+        require(queuedBudget.expired(30_001L));
+        require(queuedBudget.remainingMillis(30_001L) == 0L);
+        System.out.println("PASS: browser start budget keeps original cutoff across queue and preparation");
         verifySharedDeadline(-1L, true);
         verifySharedDeadline(0L, false);
         System.out.println("PASS: shared deadline accepts one return before cutoff and rejects exact cutoff");

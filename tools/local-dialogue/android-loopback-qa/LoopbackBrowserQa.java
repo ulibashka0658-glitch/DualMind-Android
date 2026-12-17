@@ -6,6 +6,19 @@ import java.util.concurrent.TimeUnit;
 
 // Synthetic browser QA only. No OAuth code, tokens, external requests or Android wiring.
 final class LoopbackBrowserQa implements AutoCloseable {
+    // Shared by the JVM smoke test and Android QA dispatcher.
+    static final class StartBudget {
+        private final long cutoffMillis;
+
+        StartBudget(long requestedAtMillis) {
+            cutoffMillis = requestedAtMillis + 20_000L;
+        }
+
+        long cutoffMillis() { return cutoffMillis; }
+        long remainingMillis(long nowMillis) { return Math.max(0L, cutoffMillis - nowMillis); }
+        boolean expired(long nowMillis) { return remainingMillis(nowMillis) == 0L; }
+    }
+
     private static final int MAX_BYTES = 4096, MAX_REQUESTS = 12;
     private static final String PAGE_START = "<!doctype html><html lang=\"en\"><head>"
             + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"

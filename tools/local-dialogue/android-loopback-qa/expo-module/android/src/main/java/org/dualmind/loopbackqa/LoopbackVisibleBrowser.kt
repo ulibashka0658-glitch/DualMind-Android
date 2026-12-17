@@ -22,9 +22,10 @@ internal class LoopbackVisibleBrowser {
   private inner class Attempt(
     activity: Activity,
     val id: String,
-    val cutoff: Long,
+    val budget: LoopbackBrowserQa.StartBudget,
     val resolve: (Boolean) -> Unit
   ) {
+    val cutoff = budget.cutoffMillis()
     val context: Context = activity.applicationContext
     val owner = WeakReference(activity)
     val shownAt = AtomicLong(0)
@@ -46,15 +47,14 @@ internal class LoopbackVisibleBrowser {
         if (current !== this@Attempt || released) return
         val activity = owner.get()
         if (activity == null || activity.isFinishing || activity.isDestroyed ||
-          cutoff - SystemClock.elapsedRealtime() <= 0
+          budget.expired(SystemClock.elapsedRealtime())
         ) {
           fail(this@Attempt)
           return
         }
         try {
           val tab = client.newSession(callback) ?: error("No Custom Tabs session")
-          val left = cutoff - SystemClock.elapsedRealtime()
-          if (left <= 0) {
+          if (budget.expired(SystemClock.elapsedRealtime())) {
             fail(this@Attempt)
             return
           }
@@ -62,7 +62,7 @@ internal class LoopbackVisibleBrowser {
           fixture = local
           val browserIntent = CustomTabsIntent.Builder(tab).build()
           val uri = Uri.parse(local.start().toString())
-          if (cutoff - SystemClock.elapsedRealtime() <= 0) {
+          if (budget.expired(SystemClock.elapsedRealtime())) {
             fail(this@Attempt)
             return
           }
@@ -105,25 +105,25 @@ internal class LoopbackVisibleBrowser {
 
   fun start(activity: Activity?, id: String, resolve: (Boolean) -> Unit) {
     // Time waiting in the main queue counts toward the same QA attempt budget.
-    val cutoff = SystemClock.elapsedRealtime() + 20_000
+    val budget = LoopbackBrowserQa.StartBudget(SystemClock.elapsedRealtime())
     main.post {
       if (destroyed || current != null || activity == null || activity.isFinishing ||
-        activity.isDestroyed || SystemClock.elapsedRealtime() >= cutoff ||
+        activity.isDestroyed || budget.expired(SystemClock.elapsedRealtime()) ||
         !id.matches(Regex("[0-9]{1,16}"))
       ) {
         resolve(false)
         return@post
       }
-      val attempt = Attempt(activity, id, cutoff, resolve)
+      val attempt = Attempt(activity, id, budget, resolve)
       current = attempt
       try {
         val provider = CustomTabsClient.getPackageName(attempt.context, null)
-        if (provider == null || SystemClock.elapsedRealtime() >= cutoff) {
+        if (provider == null || budget.expired(SystemClock.elapsedRealtime())) {
           fail(attempt)
           return@post
         }
         attempt.bound = CustomTabsClient.bindCustomTabsService(attempt.context, provider, attempt.connection)
-        if (attempt.bound) main.postDelayed(attempt.timeout, (attempt.cutoff - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        if (attempt.bound) main.postDelayed(attempt.timeout, budget.remainingMillis(SystemClock.elapsedRealtime()))
         else fail(attempt)
       } catch (_: Exception) {
         fail(attempt)
