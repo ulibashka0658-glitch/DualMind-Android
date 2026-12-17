@@ -19,10 +19,14 @@ internal class LoopbackVisibleBrowser {
   private var current: Attempt? = null
   private var destroyed = false
 
-  private inner class Attempt(activity: Activity, val id: String, val resolve: (Boolean) -> Unit) {
+  private inner class Attempt(
+    activity: Activity,
+    val id: String,
+    val cutoff: Long,
+    val resolve: (Boolean) -> Unit
+  ) {
     val context: Context = activity.applicationContext
     val owner = WeakReference(activity)
-    val cutoff = SystemClock.elapsedRealtime() + 20_000
     val shownAt = AtomicLong(0)
     val callback = LoopbackAndroidTabVisibility(cutoff) { shownAt.compareAndSet(0, SystemClock.elapsedRealtimeNanos()) }
     var fixture: LoopbackBrowserQa? = null
@@ -100,18 +104,21 @@ internal class LoopbackVisibleBrowser {
   }
 
   fun start(activity: Activity?, id: String, resolve: (Boolean) -> Unit) {
+    // Time waiting in the main queue counts toward the same QA attempt budget.
+    val cutoff = SystemClock.elapsedRealtime() + 20_000
     main.post {
       if (destroyed || current != null || activity == null || activity.isFinishing ||
-        activity.isDestroyed || !id.matches(Regex("[0-9]{1,16}"))
+        activity.isDestroyed || SystemClock.elapsedRealtime() >= cutoff ||
+        !id.matches(Regex("[0-9]{1,16}"))
       ) {
         resolve(false)
         return@post
       }
-      val attempt = Attempt(activity, id, resolve)
+      val attempt = Attempt(activity, id, cutoff, resolve)
       current = attempt
       try {
         val provider = CustomTabsClient.getPackageName(attempt.context, null)
-        if (provider == null) {
+        if (provider == null || SystemClock.elapsedRealtime() >= cutoff) {
           fail(attempt)
           return@post
         }
