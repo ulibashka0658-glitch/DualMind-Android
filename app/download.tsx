@@ -23,6 +23,8 @@ interface HuggingfaceModel {
 const HuggingfaceModels = HuggingfaceModelsRaw as Array<HuggingfaceModel>;
 
 const activeTransfers = new Set<string>();
+// GGUF v2/v3: magic, version, tensor count and metadata count, as in GgufImportGuard.
+const GGUF_FIXED_HEADER_BYTES = 4 + 4 + 8 + 8;
 
 function ModelDownload({ source }: { source: HuggingfaceModel }) {
   const { modelFiles, setModelFiles, modelKey, setModelKey, projectorFiles, setProjectorFiles, projectorKey, setProjectorKey, busy } = useLLM();
@@ -120,6 +122,7 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
         if (!info.exists || info.isDirectory || !info.size) throw new Error("Downloaded file missing or empty");
         const header = await FileSystem.readAsStringAsync(result.uri, { encoding: FileSystem.EncodingType.Base64, position: 0, length: 4 });
         if (header !== "R0dVRg==") throw new Error("Invalid GGUF header");
+        if (info.size < GGUF_FIXED_HEADER_BYTES) throw new Error("Incomplete GGUF header");
         await AsyncStorage.removeItem(storageKey);
         return result.uri;
       };

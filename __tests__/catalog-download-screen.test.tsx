@@ -12,6 +12,8 @@ const mockUnlink = jest.fn<Promise<void>, [string]>();
 const mockSelectModel = jest.fn();
 const mockSelectProjector = jest.fn();
 const mockRememberProjector = jest.fn();
+let mockNativeAvailable = true;
+let mockFileSize = 12;
 let mockActiveModel = "active:Q8";
 type ModelFiles = Record<string, string>;
 let mockModels: { modelFiles: ModelFiles; setModelFiles: React.Dispatch<React.SetStateAction<ModelFiles>> };
@@ -32,14 +34,17 @@ jest.mock("@/components/buttons/icon-button", () => ({
     require("react").createElement(require("react-native").TouchableOpacity, { testID: icon, onPress, disabled }),
 }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
-jest.mock("@react-native-async-storage/async-storage", () => ({ getItem: async () => null }));
+jest.mock("@react-native-async-storage/async-storage", () => ({ getItem: async () => null, removeItem: async () => {} }));
 jest.mock("expo-file-system/legacy", () => ({
   documentDirectory: "file:///test/",
   deleteAsync: (uri: string) => mockUnlink(uri),
-  getInfoAsync: async () => ({ exists: true, isDirectory: false, size: 12 }),
+  getInfoAsync: async () => ({ exists: true, isDirectory: false, size: mockFileSize }),
+  createDownloadResumable: (_url: string, uri: string) => ({ downloadAsync: async () => ({ status: 200, uri }) }),
+  EncodingType: { Base64: "base64" },
+  readAsStringAsync: async () => "R0dVRg==",
 }));
 jest.mock("@/utils/dualmind-native-download", () => ({
-  nativeDownloaderAvailable: () => true,
+  nativeDownloaderAvailable: () => mockNativeAvailable,
   nativeDownloads: {
     cancel: (key: string) => mockCancel(key),
     query: (key: string) => mockQuery(key),
@@ -59,6 +64,8 @@ function Harness({ downloaded = false }: { downloaded?: boolean }) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockNativeAvailable = true;
+  mockFileSize = 12;
   mockActiveModel = "active:Q8";
   mockUnlink.mockResolvedValue(undefined);
   mockQuery.mockResolvedValue(null);
@@ -187,4 +194,32 @@ it("does not register or select a restored model if the cached file is invalid",
   expect(mockEnqueue).not.toHaveBeenCalled();
   expect(mockCancel).not.toHaveBeenCalled();
   expect(mockUnlink).not.toHaveBeenCalled();
+});
+
+it.each([4, 23])("rejects a truncated %i-byte GGUF in the Expo fallback", async size => {
+  mockNativeAvailable = false;
+  mockFileSize = size;
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  const messages = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  render(<Harness />);
+  fireEvent.press(screen.getByText("Скачать модели"));
+  fireEvent.press(screen.getByTestId("download"));
+  await waitFor(() => expect(messages).toHaveBeenCalledWith(
+    "Ошибка загрузки / Download error", "Incomplete GGUF header",
+  ));
+  expect(mockModels.modelFiles).toEqual({});
+  expect(mockSelectModel).not.toHaveBeenCalled();
+  expect(mockImport).not.toHaveBeenCalled();
+  expect(mockUnlink).not.toHaveBeenCalled();
+});
+
+it("accepts the minimum 24-byte fixed header in the Expo fallback", async () => {
+  mockNativeAvailable = false;
+  mockFileSize = 24;
+  jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  render(<Harness />);
+  fireEvent.press(screen.getByText("Скачать модели"));
+  fireEvent.press(screen.getByTestId("download"));
+  await waitFor(() => expect(mockSelectModel).toHaveBeenCalledWith(catalogKey));
+  expect(mockModels.modelFiles).toEqual({ [catalogKey]: "file:///test/q.gguf" });
 });
