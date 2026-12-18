@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 
 public final class GgufImportGuardSmoke {
     @FunctionalInterface
@@ -21,14 +22,16 @@ public final class GgufImportGuardSmoke {
     }
 
     public static void main(String[] args) throws IOException {
-        byte[] valid = "GGUFdata".getBytes(StandardCharsets.US_ASCII);
+        // Minimal little-endian v3 header with zero tensors and metadata entries.
+        byte[] valid = Arrays.copyOf("GGUF".getBytes(StandardCharsets.US_ASCII), 24);
+        valid[4] = 3;
         ByteArrayInputStream split = new ByteArrayInputStream(valid) {
             @Override public int read(byte[] out, int start, int count) {
                 return super.read(out, start, Math.min(1, count));
             }
         };
         GgufImportGuard.requireHeader(split);
-        if (split.available() != 4) throw new AssertionError("Read past header");
+        if (split.available() != valid.length - 4) throw new AssertionError("Read past header");
         refuses("Incomplete GGUF header", () ->
                 GgufImportGuard.requireHeader(new ByteArrayInputStream(new byte[] { 'G', 'G', 'U' })));
         refuses("Incomplete GGUF header", () ->
@@ -44,11 +47,27 @@ public final class GgufImportGuardSmoke {
                 : Files.createTempFile("dualmind-gguf-guard", ".gguf");
         try {
             Files.write(file, valid);
-            GgufImportGuard.requireFile(file.toFile(), 8, "Unexpected size");
-            refuses("Unexpected size", () -> GgufImportGuard.requireFile(file.toFile(), 9, "Unexpected size"));
-            Files.write(file, "ZIP!data".getBytes(StandardCharsets.US_ASCII));
-            refuses("Invalid GGUF header", () -> GgufImportGuard.requireFile(file.toFile(), 8, "Unexpected size"));
-            if (!new String(Files.readAllBytes(file), StandardCharsets.US_ASCII).equals("ZIP!data")) throw new AssertionError("File was modified");
+            GgufImportGuard.requireFile(file.toFile(), valid.length, "Unexpected size");
+            refuses("Unexpected size", () ->
+                    GgufImportGuard.requireFile(file.toFile(), valid.length + 1, "Unexpected size"));
+
+            for (int length : new int[] {4, 8, 23}) {
+                byte[] truncated = Arrays.copyOf(valid, length);
+                Files.write(file, truncated);
+                refuses("Unexpected size", () ->
+                        GgufImportGuard.requireFile(file.toFile(), valid.length, "Unexpected size"));
+                refuses("Incomplete GGUF header", () ->
+                        GgufImportGuard.requireFile(file.toFile(), length, "Unexpected size"));
+                if (!Arrays.equals(truncated, Files.readAllBytes(file))) throw new AssertionError("File was modified");
+            }
+
+            for (int length : new int[] {8, valid.length}) {
+                byte[] invalid = Arrays.copyOf("ZIP!data".getBytes(StandardCharsets.US_ASCII), length);
+                Files.write(file, invalid);
+                refuses("Invalid GGUF header", () ->
+                        GgufImportGuard.requireFile(file.toFile(), length, "Unexpected size"));
+                if (!Arrays.equals(invalid, Files.readAllBytes(file))) throw new AssertionError("File was modified");
+            }
         } finally {
             Files.deleteIfExists(file);
         }

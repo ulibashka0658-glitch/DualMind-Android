@@ -9,6 +9,8 @@ import java.util.Arrays;
 /** Checks the import format marker and byte count, not the integrity of the whole model. */
 final class GgufImportGuard {
     private static final byte[] MAGIC = { 'G', 'G', 'U', 'F' };
+    // GGUF v2/v3: magic, version, tensor count and metadata count.
+    private static final int FIXED_HEADER_BYTES = MAGIC.length + Integer.BYTES + 2 * Long.BYTES;
 
     private GgufImportGuard() {}
 
@@ -27,6 +29,7 @@ final class GgufImportGuard {
         if (!file.isFile() || file.length() != expectedBytes) throw new IllegalStateException(sizeError);
         try (InputStream input = new FileInputStream(file)) {
             requireHeader(input);
+            if (expectedBytes < FIXED_HEADER_BYTES) throw new IllegalStateException("Incomplete GGUF header");
         }
     }
 }
