@@ -69,6 +69,11 @@ class ReaderTest(unittest.TestCase):
         for length in (4, 23):
             self.verify(f"prefix-{length}", header(3)[:length], "Incomplete GGUF header", False)
 
+    def test_appended_full_body(self):
+        # Android Expo legacy appends even if a Range request receives HTTP 200.
+        complete = header(3) + METADATA
+        self.verify("range-ignored", complete[:24] + complete, "accepted", False)
+
     def test_metadata_is_checked_by_reader(self):
         # The lightweight guard has no information about the length of the last string.
         self.verify("short-metadata", header(3) + METADATA[:-1], "accepted", False)
