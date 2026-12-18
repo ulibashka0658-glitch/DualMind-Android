@@ -95,3 +95,72 @@ it("stops when the reader makes no progress", async () => {
   expect(mockRead).toHaveBeenCalledTimes(1);
   expect(mockMove).not.toHaveBeenCalled();
 });
+
+const withProjector = {
+  ...settings, projectorKey: "test", projectorFiles: { test: "file:///test/projector.gguf" },
+};
+
+function versionedPrefix(version: number, bigEndian = false) {
+  const bytes = Buffer.from(prefix);
+  if (bigEndian) bytes.writeUInt32BE(version, 4);
+  else bytes.writeUInt32LE(version, 4);
+  return bytes;
+}
+
+it.each([2, 3])("accepts a little-endian v%i prefix on import and reload", async version => {
+  supply(versionedPrefix(version));
+  mockInfo.mockResolvedValue({});
+  const initMultimodal = jest.fn();
+  mockInit.mockResolvedValue({ initMultimodal, getMultimodalSupport: async () => ({ vision: true }) });
+  expect(await pickModelFile({})).toBeDefined();
+  expect(await pickProjectorFile({})).toBeDefined();
+  expect((await connectLlama(withProjector))?.imagesSupported).toBe(true);
+  expect(mockInit).toHaveBeenCalledTimes(1);
+  expect(initMultimodal).toHaveBeenCalledTimes(1);
+});
+
+describe.each([
+  ["v0", versionedPrefix(0)],
+  ["v1", versionedPrefix(1)],
+  ["v4", versionedPrefix(4)],
+  ["v258", versionedPrefix(258)],
+  ["big-endian v2", versionedPrefix(2, true)],
+  ["big-endian v3", versionedPrefix(3, true)],
+] as const)("unsupported GGUF %s", (_, data) => {
+  it("rejects manual model and projector imports before moving files", async () => {
+    supply(data);
+    const model = await pickModelFile({});
+    const projector = await pickProjectorFile({});
+    expect(mockMove).not.toHaveBeenCalled();
+    expect(model).toBeUndefined();
+    expect(projector).toBeUndefined();
+  });
+
+  it.each(["model", "projector"])("rejects a saved %s before reading metadata", async type => {
+    if (type === "projector") mockRead.mockResolvedValueOnce(prefix.toString("base64"));
+    supply(data);
+    mockInfo.mockResolvedValue({});
+    mockInit.mockResolvedValue({ initMultimodal: async () => {}, getMultimodalSupport: async () => ({}) });
+    const result = await connectLlama(type === "projector" ? withProjector : settings);
+    expect(mockInfo).not.toHaveBeenCalled();
+    expect(mockInit).not.toHaveBeenCalled();
+    expect(result).toBeUndefined();
+  });
+});
+
+it("stops on rejected model metadata before initializing llama", async () => {
+  mockInfo.mockRejectedValueOnce(new Error("Malformed GGUF metadata"));
+  await expect(connectLlama(settings)).rejects.toThrow("Malformed GGUF metadata");
+  expect(mockInit).not.toHaveBeenCalled();
+});
+
+it("rejects read errors for manual and saved projectors", async () => {
+  mockRead.mockRejectedValueOnce(new Error("Unavailable"))
+    .mockResolvedValueOnce(prefix.toString("base64"))
+    .mockRejectedValueOnce(new Error("Unavailable"));
+  expect(await pickProjectorFile({})).toBeUndefined();
+  expect(await connectLlama(withProjector)).toBeUndefined();
+  expect(mockMove).not.toHaveBeenCalled();
+  expect(mockInfo).not.toHaveBeenCalled();
+  expect(mockInit).not.toHaveBeenCalled();
+});

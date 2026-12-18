@@ -18,6 +18,7 @@ let mockResumeKey: string | undefined;
 let mockProjector = false;
 let mockNativeAvailable = true;
 let mockFileSize = 12;
+let mockVersion = 3;
 let mockActiveModel = "active:Q8";
 type ModelFiles = Record<string, string>;
 let mockModels: { modelFiles: ModelFiles; setModelFiles: React.Dispatch<React.SetStateAction<ModelFiles>> };
@@ -55,7 +56,12 @@ jest.mock("expo-file-system/legacy", () => ({
     resumeAsync: () => mockResume(uri),
   }),
   EncodingType: { Base64: "base64" },
-  readAsStringAsync: async () => "R0dVRg==",
+  readAsStringAsync: async (uri: string, opts: { position: number; length: number }) => {
+    const bytes = Buffer.alloc(mockProjector && uri.endsWith("/q.gguf") ? 24 : mockFileSize);
+    bytes.write("GGUF");
+    if (bytes.length >= 8) bytes.writeUInt32LE(mockVersion, 4);
+    return bytes.subarray(opts.position, opts.position + opts.length).toString("base64");
+  },
 }));
 jest.mock("@/utils/dualmind-native-download", () => ({
   nativeDownloaderAvailable: () => mockNativeAvailable,
@@ -82,6 +88,7 @@ beforeEach(() => {
   mockProjector = false;
   mockNativeAvailable = true;
   mockFileSize = 12;
+  mockVersion = 3;
   mockActiveModel = "active:Q8";
   mockUnlink.mockResolvedValue(undefined);
   mockQuery.mockResolvedValue(null);
@@ -229,7 +236,25 @@ it.each([4, 23])("rejects a truncated %i-byte GGUF in the Expo fallback", async 
   expect(mockUnlink).not.toHaveBeenCalled();
 });
 
-it("accepts the minimum 24-byte fixed header in the Expo fallback", async () => {
+it.each([0, 1, 4, 0x03000000])("rejects unsupported version %i before registering a download", async version => {
+  mockNativeAvailable = false;
+  mockFileSize = 24;
+  mockVersion = version;
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  const messages = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  render(<Harness />);
+  fireEvent.press(screen.getByText("Скачать модели"));
+  fireEvent.press(screen.getByTestId("download"));
+  await waitFor(() => expect(messages).toHaveBeenCalledWith(
+    "Ошибка загрузки / Download error", "Unsupported GGUF version",
+  ));
+  expect(mockRemoveItem).not.toHaveBeenCalled();
+  expect(mockModels.modelFiles).toEqual({});
+  expect(mockSelectModel).not.toHaveBeenCalled();
+});
+
+it.each([2, 3])("accepts a 24-byte GGUF v%i prefix in the Expo fallback", async version => {
+  mockVersion = version;
   mockNativeAvailable = false;
   mockFileSize = 24;
   jest.spyOn(Alert, "alert").mockImplementation(() => {});

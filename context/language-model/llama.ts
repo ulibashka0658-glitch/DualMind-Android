@@ -1,3 +1,4 @@
+import { requireGGUFHeader } from "@/utils/gguf-header";
 import { Platform } from "react-native";
 import { DocumentPickerAsset, getDocumentAsync } from "expo-document-picker";
 import * as FileSystem from 'expo-file-system/legacy';
@@ -20,25 +21,10 @@ async function measureLlama<T>(operation: string, run: () => Promise<T>): Promis
   }
 }
 
-// GGUF v2/v3 fixed prefix: magic, version, tensor count and metadata count.
-const GGUF_FIXED_HEADER_BYTES = 4 + 4 + 8 + 8;
-
 async function isGGUF(fileUri: string): Promise<boolean> {
   try {
-    // Expo on Android can return a short read even before EOF.
-    let prefix = "";
-    while (prefix.length < GGUF_FIXED_HEADER_BYTES) {
-      const remaining = GGUF_FIXED_HEADER_BYTES - prefix.length;
-      const b64 = await FileSystem.readAsStringAsync(fileUri, {
-        encoding: FileSystem.EncodingType.Base64,
-        length: remaining,
-        position: prefix.length,
-      });
-      const chunk = globalThis.atob ? globalThis.atob(b64) : Buffer.from(b64, "base64").toString("binary");
-      if (!chunk.length || chunk.length > remaining) return false;
-      prefix += chunk;
-    }
-    return prefix.startsWith("GGUF");
+    await requireGGUFHeader(fileUri);
+    return true;
   } catch {
     return false;
   }
