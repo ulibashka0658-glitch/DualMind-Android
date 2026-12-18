@@ -12,6 +12,10 @@ const mockUnlink = jest.fn<Promise<void>, [string]>();
 const mockSelectModel = jest.fn();
 const mockSelectProjector = jest.fn();
 const mockRememberProjector = jest.fn();
+const mockResume = jest.fn<Promise<{ status: number; uri: string }>, [string]>();
+const mockRemoveItem = jest.fn();
+let mockResumeKey: string | undefined;
+let mockProjector = false;
 let mockNativeAvailable = true;
 let mockFileSize = 12;
 let mockActiveModel = "active:Q8";
@@ -26,7 +30,9 @@ jest.mock("@/context", () => ({
   useSystem: () => ({ colorScheme: {} }),
 }));
 jest.mock("@/models.json", () => [{
-  id: "fixture", name: "Synthetic model", repo: "example/model", branch: "main", tags: {Q4: "q.gguf"},
+  id: "fixture", name: "Synthetic model", repo: "example/model", branch: "main", tags: {
+    get Q4() { return mockProjector ? ["q.gguf", "projector.gguf"] : "q.gguf"; },
+  },
 }]);
 jest.mock("@/components/dropdowns/dropdown", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/components/buttons/icon-button", () => ({
@@ -34,12 +40,20 @@ jest.mock("@/components/buttons/icon-button", () => ({
     require("react").createElement(require("react-native").TouchableOpacity, { testID: icon, onPress, disabled }),
 }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
-jest.mock("@react-native-async-storage/async-storage", () => ({ getItem: async () => null, removeItem: async () => {} }));
+jest.mock("@react-native-async-storage/async-storage", () => ({
+  getItem: async (key: string) => key === mockResumeKey ? "saved" : null,
+  removeItem: (key: string) => mockRemoveItem(key),
+}));
 jest.mock("expo-file-system/legacy", () => ({
   documentDirectory: "file:///test/",
   deleteAsync: (uri: string) => mockUnlink(uri),
-  getInfoAsync: async () => ({ exists: true, isDirectory: false, size: mockFileSize }),
-  createDownloadResumable: (_url: string, uri: string) => ({ downloadAsync: async () => ({ status: 200, uri }) }),
+  getInfoAsync: async (uri: string) => ({
+    exists: true, isDirectory: false, size: mockProjector && uri.endsWith("/q.gguf") ? 24 : mockFileSize,
+  }),
+  createDownloadResumable: (_url: string, uri: string) => ({
+    downloadAsync: async () => ({ status: 200, uri }),
+    resumeAsync: () => mockResume(uri),
+  }),
   EncodingType: { Base64: "base64" },
   readAsStringAsync: async () => "R0dVRg==",
 }));
@@ -64,6 +78,8 @@ function Harness({ downloaded = false }: { downloaded?: boolean }) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockResumeKey = undefined;
+  mockProjector = false;
   mockNativeAvailable = true;
   mockFileSize = 12;
   mockActiveModel = "active:Q8";
@@ -222,4 +238,28 @@ it("accepts the minimum 24-byte fixed header in the Expo fallback", async () => 
   fireEvent.press(screen.getByTestId("download"));
   await waitFor(() => expect(mockSelectModel).toHaveBeenCalledWith(catalogKey));
   expect(mockModels.modelFiles).toEqual({ [catalogKey]: "file:///test/q.gguf" });
+});
+
+it.each(["q.gguf", "projector.gguf"])("keeps resume data when HTTP 206 leaves a truncated %s", async file => {
+  mockNativeAvailable = false;
+  mockProjector = file === "projector.gguf";
+  mockFileSize = 23;
+  const uri = `file:///test/${file}`;
+  mockResumeKey = `dualmind-resume:https://huggingface.co/example/model/resolve/main/${file}:${uri}`;
+  mockResume.mockResolvedValue({ status: 206, uri });
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  const messages = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  render(<Harness />);
+  fireEvent.press(screen.getByText("Скачать модели"));
+  fireEvent.press(screen.getByTestId("download"));
+  await waitFor(() => expect(messages).toHaveBeenCalledWith(
+    "Ошибка загрузки / Download error", "Incomplete GGUF header",
+  ));
+  expect(mockResume).toHaveBeenCalledWith(uri);
+  expect(mockRemoveItem).not.toHaveBeenCalledWith(mockResumeKey);
+  expect(mockModels.modelFiles).toEqual({});
+  expect(mockRememberProjector).not.toHaveBeenCalled();
+  expect(mockSelectModel).not.toHaveBeenCalled();
+  expect(mockSelectProjector).not.toHaveBeenCalled();
+  expect(mockUnlink).not.toHaveBeenCalled();
 });
