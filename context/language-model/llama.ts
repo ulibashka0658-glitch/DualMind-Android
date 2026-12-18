@@ -20,29 +20,29 @@ async function measureLlama<T>(operation: string, run: () => Promise<T>): Promis
   }
 }
 
+// GGUF v2/v3 fixed prefix: magic, version, tensor count and metadata count.
+const GGUF_FIXED_HEADER_BYTES = 4 + 4 + 8 + 8;
+
 async function isGGUF(fileUri: string): Promise<boolean> {
   try {
-    // Read first 4 bytes as base64, then decode to bytes
-    const b64 = await FileSystem.readAsStringAsync(fileUri, {
-      encoding: FileSystem.EncodingType.Base64,
-      length: 4,
-      position: 0,
-    });
-
-    // atob is available in RN; if not, use a small base64 decoder util
-    const bin = globalThis.atob ? globalThis.atob(b64) : Buffer.from(b64, "base64").toString("binary");
-    if (bin.length < 4) return false;
-
-    const b0 = bin.charCodeAt(0) & 0xff;
-    const b1 = bin.charCodeAt(1) & 0xff;
-    const b2 = bin.charCodeAt(2) & 0xff;
-    const b3 = bin.charCodeAt(3) & 0xff;
-
-    return b0 === 0x47 && b1 === 0x47 && b2 === 0x55 && b3 === 0x46;
+    // Expo on Android can return a short read even before EOF.
+    let prefix = "";
+    while (prefix.length < GGUF_FIXED_HEADER_BYTES) {
+      const remaining = GGUF_FIXED_HEADER_BYTES - prefix.length;
+      const b64 = await FileSystem.readAsStringAsync(fileUri, {
+        encoding: FileSystem.EncodingType.Base64,
+        length: remaining,
+        position: prefix.length,
+      });
+      const chunk = globalThis.atob ? globalThis.atob(b64) : Buffer.from(b64, "base64").toString("binary");
+      if (!chunk.length || chunk.length > remaining) return false;
+      prefix += chunk;
+    }
+    return prefix.startsWith("GGUF");
   } catch {
     return false;
   }
-};
+}
 
 function parseMessages(messages: Array<MessageNode>): Array<RNLlamaOAICompatibleMessage> {
   return messages.map((message) => {
@@ -130,7 +130,7 @@ export async function pickProjectorFile(projectorFiles: Record<string, string>):
   const asset = await pickFile();
   if (!asset) return;
 
-  if (!/\.mmproj$/i.test(asset.uri) && !/\.gguf$/i.test(asset.uri)) {
+  if (!/\.mmproj$/i.test(asset.uri) && !(/\.gguf$/i.test(asset.uri) && await isGGUF(asset.uri))) {
     alert("Please select a multimodel projector file");
     return;
   }
@@ -149,18 +149,19 @@ export async function connectLlama(
   // Ensure the selected file is a GGUF model before proceeding
   if (!(await isGGUF(modelFile))) return;
 
+  const projectorFile =
+    projectorKey &&
+    (projectorKey === modelKey || modelKey.endsWith("(local)"))
+      ? projectorFiles[projectorKey]
+      : undefined;
+  if (projectorFile && /\.gguf$/i.test(projectorFile) && !(await isGGUF(projectorFile))) return;
+
   const info = await measureLlama("metadata", () => loadLlamaModelInfo(modelFile)) as Record<string, any>;
   const ctx_key = Object.keys(info).find(key => key.toLowerCase().endsWith("context_length"));
   const advertisedContext = ctx_key ? Number(info[ctx_key]) : 2048;
   const n_ctx = Number.isFinite(advertisedContext) && advertisedContext > 0
     ? Math.min(4096, Math.floor(advertisedContext))
     : 2048;
-
-  const projectorFile =
-    projectorKey &&
-    (projectorKey === modelKey || modelKey.endsWith("(local)"))
-      ? projectorFiles[projectorKey]
-      : undefined;
 
   const { response_language: _responseLanguage, ...contextParameters } = parameters;
   const llama = await measureLlama("load", () => initLlama({
