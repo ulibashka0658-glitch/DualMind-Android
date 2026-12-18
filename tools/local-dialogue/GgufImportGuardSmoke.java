@@ -2,6 +2,8 @@ package com.danemadsen.maid.download;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -50,6 +52,23 @@ public final class GgufImportGuardSmoke {
             GgufImportGuard.requireFile(file.toFile(), valid.length, "Unexpected size");
             refuses("Unexpected size", () ->
                     GgufImportGuard.requireFile(file.toFile(), valid.length + 1, "Unexpected size"));
+
+            byte[] candidate = valid.clone();
+            ByteBuffer version = ByteBuffer.wrap(candidate).order(ByteOrder.LITTLE_ENDIAN);
+            version.putInt(4, 2);
+            Files.write(file, candidate);
+            GgufImportGuard.requireFile(file.toFile(), candidate.length, "Unexpected size");
+
+            // Include byte-swapped v2/v3 and an unknown version with a valid low byte.
+            for (int unsupported : new int[] {0, 1, 4, 0x02000000, 0x03000000, 0x103}) {
+                version.putInt(4, unsupported);
+                Files.write(file, candidate);
+                refuses("Unexpected size", () ->
+                        GgufImportGuard.requireFile(file.toFile(), candidate.length + 1, "Unexpected size"));
+                refuses("Unsupported GGUF version", () ->
+                        GgufImportGuard.requireFile(file.toFile(), candidate.length, "Unexpected size"));
+                if (!Arrays.equals(candidate, Files.readAllBytes(file))) throw new AssertionError("File was modified");
+            }
 
             for (int length : new int[] {4, 8, 23}) {
                 byte[] truncated = Arrays.copyOf(valid, length);

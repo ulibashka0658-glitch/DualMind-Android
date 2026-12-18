@@ -1,12 +1,13 @@
 package com.danemadsen.maid.download;
 
+import java.io.DataInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Arrays;
 
-/** Checks the import format marker and byte count, not the integrity of the whole model. */
+/** Screens completed imports by size, marker and version before native model loading. */
 final class GgufImportGuard {
     private static final byte[] MAGIC = { 'G', 'G', 'U', 'F' };
     // GGUF v2/v3: magic, version, tensor count and metadata count.
@@ -27,9 +28,12 @@ final class GgufImportGuard {
 
     static void requireFile(File file, long expectedBytes, String sizeError) throws IOException {
         if (!file.isFile() || file.length() != expectedBytes) throw new IllegalStateException(sizeError);
-        try (InputStream input = new FileInputStream(file)) {
+        try (DataInputStream input = new DataInputStream(new FileInputStream(file))) {
             requireHeader(input);
             if (expectedBytes < FIXED_HEADER_BYTES) throw new IllegalStateException("Incomplete GGUF header");
+            // DataInputStream reads big-endian. Android llama.rn expects little-endian v2 or v3.
+            int version = Integer.reverseBytes(input.readInt());
+            if (version != 2 && version != 3) throw new IllegalStateException("Unsupported GGUF version");
         }
     }
 }
