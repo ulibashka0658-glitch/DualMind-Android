@@ -2,6 +2,8 @@ import { nativeDownloads, nativeDownloaderAvailable, normalizeDownload } from ".
 import { NativeModules, Platform } from "react-native";
 
 jest.mock("react-native", () => ({
+  // Expo lazily resolves its logger through this registry during Jest teardown.
+  TurboModuleRegistry: jest.requireActual("react-native").TurboModuleRegistry,
   Platform: { OS: "android" },
   NativeModules: { DualMindDownload: {
     enqueue: jest.fn(), query: jest.fn(), tracked: jest.fn(), cancel: jest.fn(), importCompleted: jest.fn(),
