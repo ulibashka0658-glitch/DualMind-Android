@@ -9,7 +9,7 @@ import HuggingfaceModelsRaw from "@/models.json";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from 'expo-file-system/legacy';
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Alert, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 interface HuggingfaceModel {
@@ -24,6 +24,16 @@ interface HuggingfaceModel {
 const HuggingfaceModels = HuggingfaceModelsRaw as Array<HuggingfaceModel>;
 
 const activeTransfers = new Set<string>();
+
+// Expo Android appends the response body on resume, even when the server ignores Range.
+// Only accept a single range extending the saved partial to the end of the file.
+function completesAndroidRange(headers: Record<string, string>, offset: number, size: number) {
+  const ranges = Object.entries(headers).filter(([key]) => key.toLowerCase() === "content-range");
+  if (ranges.length !== 1 || !Number.isSafeInteger(size) || size <= offset) return false;
+  const match = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(ranges[0][1].trim());
+  return match !== null && Number(match[1]) === offset &&
+    Number(match[2]) === size - 1 && Number(match[3]) === size;
+}
 
 function ModelDownload({ source }: { source: HuggingfaceModel }) {
   const { modelFiles, setModelFiles, modelKey, setModelKey, projectorFiles, setProjectorFiles, projectorKey, setProjectorKey, busy } = useLLM();
@@ -109,6 +119,17 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
         const saved = await AsyncStorage.getItem(storageKey);
         const existing = await FileSystem.getInfoAsync(path);
         const resumeData = saved && existing.exists && !existing.isDirectory && existing.size ? saved : undefined;
+        // Android stores the decimal byte offset. iOS resume data is opaque.
+        const androidResume = Platform.OS === "android" && !!resumeData;
+        const offset = androidResume ? Number(resumeData) : 0;
+        const refuseResume = async (): Promise<never> => {
+          await AsyncStorage.removeItem(storageKey);
+          throw new Error("Не удалось продолжить загрузку. Нажмите «Скачать», чтобы начать заново.");
+        };
+        if (androidResume && (!Number.isSafeInteger(offset) || offset <= 0 ||
+            String(offset) !== resumeData || !existing.exists || existing.size !== offset)) {
+          return refuseResume();
+        }
         const job = FileSystem.createDownloadResumable(url, path, {}, p => {
           if (mountedRef.current) update(p);
         }, resumeData);
@@ -116,11 +137,20 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
         else downloadRef.current = job;
         const result = await (resumeData ? job.resumeAsync() : job.downloadAsync());
         if (pauseRequested.current && !result) return undefined;
+        if (androidResume && result && result.status !== 206) return refuseResume();
         if (!result || (result.status !== 200 && !(resumeData && result.status === 206))) throw new Error("Download HTTP status: " + (result?.status ?? "no result"));
         const info = await FileSystem.getInfoAsync(result.uri);
-        if (!info.exists || info.isDirectory || !info.size) throw new Error("Downloaded file missing or empty");
+        if (!info.exists || info.isDirectory || !info.size) {
+          if (androidResume) return refuseResume();
+          throw new Error("Downloaded file missing or empty");
+        }
+        if (androidResume && !completesAndroidRange(result.headers ?? {}, offset, info.size)) {
+          return refuseResume();
+        }
+        // The appended bytes invalidate the old offset even if the GGUF check fails.
+        if (androidResume) await AsyncStorage.removeItem(storageKey);
         await requireGGUFHeader(result.uri, info.size);
-        await AsyncStorage.removeItem(storageKey);
+        if (!androidResume) await AsyncStorage.removeItem(storageKey);
         return result.uri;
       };
       const uri = await transfer(modelUrl, modelFilePath, setProgress);

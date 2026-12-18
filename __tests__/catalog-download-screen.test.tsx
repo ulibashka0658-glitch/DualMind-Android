@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Alert } from "react-native";
+import { Alert, Platform } from "react-native";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import Download from "@/app/download";
 import { catalogNativeKey } from "@/utilities/catalog-native-transfers";
@@ -12,7 +12,10 @@ const mockUnlink = jest.fn<Promise<void>, [string]>();
 const mockSelectModel = jest.fn();
 const mockSelectProjector = jest.fn();
 const mockRememberProjector = jest.fn();
-const mockResume = jest.fn<Promise<{ status: number; uri: string }>, [string]>();
+const mockResume = jest.fn<Promise<{ status: number; uri: string; headers?: Record<string, string> }>, [string]>();
+const mockDownload = jest.fn<Promise<{ status: number; uri: string }>, [string]>();
+let mockSavedData = "saved";
+let mockInitialSize: number | undefined;
 const mockRemoveItem = jest.fn();
 let mockResumeKey: string | undefined;
 let mockProjector = false;
@@ -42,17 +45,19 @@ jest.mock("@/components/buttons/icon-button", () => ({
 }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 jest.mock("@react-native-async-storage/async-storage", () => ({
-  getItem: async (key: string) => key === mockResumeKey ? "saved" : null,
+  getItem: async (key: string) => key === mockResumeKey ? mockSavedData : null,
   removeItem: (key: string) => mockRemoveItem(key),
 }));
 jest.mock("expo-file-system/legacy", () => ({
   documentDirectory: "file:///test/",
   deleteAsync: (uri: string) => mockUnlink(uri),
   getInfoAsync: async (uri: string) => ({
-    exists: true, isDirectory: false, size: mockProjector && uri.endsWith("/q.gguf") ? 24 : mockFileSize,
+    exists: true, isDirectory: false, size: mockInitialSize !== undefined && !mockResume.mock.calls.length && !mockDownload.mock.calls.length
+      ? mockInitialSize
+      : mockProjector && uri.endsWith("/q.gguf") ? 24 : mockFileSize,
   }),
   createDownloadResumable: (_url: string, uri: string) => ({
-    downloadAsync: async () => ({ status: 200, uri }),
+    downloadAsync: () => mockDownload(uri),
     resumeAsync: () => mockResume(uri),
   }),
   EncodingType: { Base64: "base64" },
@@ -85,6 +90,9 @@ function Harness({ downloaded = false }: { downloaded?: boolean }) {
 beforeEach(() => {
   jest.resetAllMocks();
   mockResumeKey = undefined;
+  mockSavedData = "saved";
+  mockInitialSize = undefined;
+  mockDownload.mockImplementation(async uri => ({ status: 200, uri }));
   mockProjector = false;
   mockNativeAvailable = true;
   mockFileSize = 12;
@@ -265,7 +273,8 @@ it.each([2, 3])("accepts a 24-byte GGUF v%i prefix in the Expo fallback", async 
   expect(mockModels.modelFiles).toEqual({ [catalogKey]: "file:///test/q.gguf" });
 });
 
-it.each(["q.gguf", "projector.gguf"])("keeps resume data when HTTP 206 leaves a truncated %s", async file => {
+it.each(["q.gguf", "projector.gguf"])("keeps opaque iOS resume data when HTTP 206 leaves a truncated %s", async file => {
+  jest.replaceProperty(Platform, "OS", "ios");
   mockNativeAvailable = false;
   mockProjector = file === "projector.gguf";
   mockFileSize = 23;
@@ -287,4 +296,89 @@ it.each(["q.gguf", "projector.gguf"])("keeps resume data when HTTP 206 leaves a 
   expect(mockSelectModel).not.toHaveBeenCalled();
   expect(mockSelectProjector).not.toHaveBeenCalled();
   expect(mockUnlink).not.toHaveBeenCalled();
+});
+
+describe("Android Expo fallback with a saved byte offset", () => {
+  const uri = "file:///test/q.gguf";
+  const storageKey = `dualmind-resume:https://huggingface.co/example/model/resolve/main/q.gguf:${uri}`;
+
+  beforeEach(() => {
+    jest.replaceProperty(Platform, "OS", "android");
+    mockNativeAvailable = false;
+    mockInitialSize = 10;
+    mockSavedData = "10";
+    mockResumeKey = storageKey;
+    mockFileSize = 24;
+  });
+
+  it.each(["9", "10.0", "bogus", "9007199254740992"])(
+    "stops before a request on invalid saved offset %s and permits an explicit clean retry",
+    async saved => {
+      mockSavedData = saved;
+      mockRemoveItem.mockImplementation(() => { mockResumeKey = undefined; });
+      jest.spyOn(console, "error").mockImplementation(() => {});
+      const messages = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+      render(<Harness />);
+      fireEvent.press(screen.getByText("Скачать модели"));
+      fireEvent.press(screen.getByTestId("download"));
+      await waitFor(() => expect(messages).toHaveBeenCalledWith(
+        "Ошибка загрузки / Download error", expect.any(String),
+      ));
+      expect(mockRemoveItem).toHaveBeenCalledWith(storageKey);
+      expect(mockDownload).not.toHaveBeenCalled();
+      expect(mockResume).not.toHaveBeenCalled();
+      expect(mockUnlink).not.toHaveBeenCalled();
+      fireEvent.press(screen.getByTestId("download"));
+      await waitFor(() => expect(mockSelectModel).toHaveBeenCalledWith(catalogKey));
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+      expect(mockResume).not.toHaveBeenCalled();
+    },
+  );
+
+  async function attempt(status: number, range?: string) {
+    mockResume.mockResolvedValue({ uri, status, headers: range ? { "cOnTeNt-RaNgE": range } : {} });
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    const messages = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    render(<Harness />);
+    fireEvent.press(screen.getByText("Скачать модели"));
+    fireEvent.press(screen.getByTestId("download"));
+    await waitFor(() => expect(messages).toHaveBeenCalledTimes(1));
+    expect(mockResume).toHaveBeenCalledTimes(1);
+    expect(mockResume).toHaveBeenCalledWith(uri);
+    expect(mockDownload).not.toHaveBeenCalled();
+    expect(mockEnqueue).not.toHaveBeenCalled();
+    expect(mockRemoveItem).toHaveBeenCalledWith(storageKey);
+    return messages;
+  }
+
+  it("clears the consumed Android offset even if the resumed GGUF is invalid", async () => {
+    mockVersion = 0;
+    const messages = await attempt(206, "bytes 10-23/24");
+    expect(messages).toHaveBeenCalledWith("Ошибка загрузки / Download error", "Unsupported GGUF version");
+    expect(mockModels.modelFiles).toEqual({});
+    expect(mockSelectModel).not.toHaveBeenCalled();
+  });
+
+  it("accepts a complete matching range with a mixed-case header name", async () => {
+    await attempt(206, "bytes 10-23/24");
+    expect(mockModels.modelFiles).toEqual({ [catalogKey]: uri });
+    expect(mockSelectModel).toHaveBeenCalledWith(catalogKey);
+  });
+
+  it.each([
+    ["server ignored Range", 200, undefined, 24],
+    ["wrong offset", 206, "bytes 9-23/24", 24],
+    ["missing range", 206, undefined, 24],
+    ["malformed range", 206, "bytes broken", 24],
+    ["partial tail", 206, "bytes 10-22/24", 24],
+    ["wrong final length", 206, "bytes 10-23/24", 25],
+  ] as const)("discards the saved offset without automatic retry for %s", async (_, status, range, size) => {
+    mockFileSize = size;
+    const messages = await attempt(status, range);
+    expect(mockModels.modelFiles).toEqual({});
+    expect(mockSelectModel).not.toHaveBeenCalled();
+    expect(mockSelectProjector).not.toHaveBeenCalled();
+    expect(mockRememberProjector).not.toHaveBeenCalled();
+    expect(messages).toHaveBeenCalledWith("Ошибка загрузки / Download error", expect.any(String));
+  });
 });
