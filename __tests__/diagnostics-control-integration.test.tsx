@@ -467,3 +467,100 @@ test.each(["focused", "blur", "blur-refocus"] as const)("browser QA observes wit
     else Reflect.deleteProperty(AppState, "currentState");
   }
 });
+
+describe.each(["normal", "blur-refocus", "background-active", "collapse-expand", "unmount"] as const)(
+  "browser QA pending operation during %s",
+  transition => {
+    test.each(["start false", "start reject", "finish success", "finish reject", "start success"] as const)(
+      "%s only presents in its original window",
+      async outcome => {
+        mockApplicationId = "com.danemadsen.maid.qa";
+        jest.replaceProperty(Platform, "OS", "android");
+        const original = Object.getOwnPropertyDescriptor(AppState, "currentState");
+        let state: AppStateStatus = "active";
+        Object.defineProperty(AppState, "currentState", { configurable: true, get: () => state });
+        try {
+          let notify!: (value: AppStateStatus) => void;
+          jest.spyOn(AppState, "addEventListener").mockImplementation((_event, listener) => {
+            notify = listener;
+            return { remove: jest.fn() };
+          });
+          const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+          let settle!: () => void;
+          const gate = new Promise<void>(resolve => { settle = resolve; });
+          const finishing = outcome.startsWith("finish");
+          const bridge = {
+            startVisible: jest.fn(async (_id: string) => true),
+            finishVisible: jest.fn(async (_id: string) =>
+              ({ shown: true, returned: true, portClosed: true, passed: true })),
+            cancelVisible: jest.fn(async (_id: string) => {}),
+          };
+          if (finishing) {
+            bridge.finishVisible.mockImplementationOnce(async () => {
+              await gate;
+              if (outcome === "finish reject") throw new Error("finish unavailable");
+              return { shown: true, returned: true, portClosed: true, passed: true };
+            });
+          } else {
+            bridge.startVisible.mockImplementationOnce(async () => {
+              await gate;
+              if (outcome === "start reject") throw new Error("start unavailable");
+              return outcome === "start success";
+            });
+          }
+          mockBrowserQaBridge = bridge;
+          const screen = render(<DiagnosticsSettingsGroup screenFocused />);
+          const open = () => screen.getByTestId("dualmind-browser-qa-open");
+          const finish = () => screen.getByTestId("dualmind-browser-qa-result");
+          fireEvent.press(screen.getByText("Expand"));
+          await act(async () => { fireEvent.press(open()); });
+          expect(bridge.startVisible).toHaveBeenCalledTimes(1);
+          const id = bridge.startVisible.mock.calls[0][0];
+          if (finishing) {
+            fireEvent.press(finish());
+            expect(bridge.finishVisible).toHaveBeenCalledWith(id);
+          }
+          expect(finishing ? finish() : open()).toBeDisabled();
+          if (transition === "blur-refocus") {
+            screen.rerender(<DiagnosticsSettingsGroup screenFocused={false} />);
+            screen.rerender(<DiagnosticsSettingsGroup screenFocused />);
+          } else if (transition === "collapse-expand") {
+            fireEvent.press(screen.getByText("Collapse"));
+            fireEvent.press(screen.getByText("Expand"));
+          } else if (transition === "background-active") {
+            act(() => { state = "background"; notify(state); });
+            act(() => { state = "active"; notify(state); });
+          } else if (transition === "unmount") {
+            screen.unmount();
+          }
+          await act(async () => { settle(); });
+          if (transition === "normal" && outcome !== "start success") {
+            const title = outcome === "start false" ? "Check unavailable"
+              : outcome === "finish success" ? "Check passed" : "Error";
+            expect(alert).toHaveBeenCalledTimes(1);
+            expect(alert.mock.calls[0][0]).toBe(title);
+          } else {
+            expect(alert).not.toHaveBeenCalled();
+          }
+          if (transition === "unmount") return;
+          if (outcome === "start success") {
+            expect(finish()).toBeEnabled();
+            await act(async () => { fireEvent.press(finish()); });
+            expect(bridge.finishVisible).toHaveBeenCalledWith(id);
+            expect(alert).toHaveBeenCalledWith("Check passed", expect.any(String));
+          } else {
+            expect(open()).toBeEnabled();
+            await act(async () => { fireEvent.press(open()); });
+            expect(bridge.startVisible).toHaveBeenCalledTimes(2);
+            expect(bridge.startVisible.mock.calls[1][0]).not.toBe(id);
+            expect(finish()).toBeEnabled();
+          }
+        } finally {
+          mockBrowserQaBridge = null;
+          if (original) Object.defineProperty(AppState, "currentState", original);
+          else Reflect.deleteProperty(AppState, "currentState");
+        }
+      },
+    );
+  },
+);

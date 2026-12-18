@@ -226,9 +226,14 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
   };
 
   const runLocalBrowserPortCheck = async () => {
-    if (!ledgerCheckEnabled || !screenFocused || sharing.current || AppState.currentState !== "active") return;
+    if (!ledgerCheckEnabled || !callbackScreenFocused.current || sharing.current || AppState.currentState !== "active") return;
     const owner = localBrowserOwner.current;
     const live = () => localBrowserOwner.current === owner;
+    // A Custom Tab may background the app. Keep the attempt, but suppress stale alerts.
+    const presentation = ledgerPresentation.current;
+    const focusGeneration = localBrowserFocusGeneration.current;
+    const canPresent = () => live() && callbackScreenFocused.current && AppState.currentState === "active" &&
+      localBrowserFocusGeneration.current === focusGeneration && ledgerPresentation.current === presentation;
     sharing.current = true;
     setBusy(true);
     try {
@@ -236,8 +241,8 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
       if (current) {
         const result = await current.bridge.finishVisible(current.id);
         localBrowser.current = null;
-        if (live()) {
-          setLocalBrowserPending(false);
+        if (live()) setLocalBrowserPending(false);
+        if (canPresent()) {
           const yesNo = (value: boolean) => value ? t("да", "yes") : t("нет", "no");
           Alert.alert(
             result.passed ? t("Проверка пройдена", "Check passed") : t("Проверка не пройдена", "Check did not pass"),
@@ -261,7 +266,7 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
       }
       if (!dispatched) {
         localBrowser.current = null;
-        Alert.alert(t("Проверка недоступна", "Check unavailable"),
+        if (canPresent()) Alert.alert(t("Проверка недоступна", "Check unavailable"),
           t("Браузер не открыл тестовую вкладку Custom Tabs.", "The browser did not open a Custom Tab."));
         return;
       }
@@ -270,10 +275,8 @@ export default function DiagnosticsSettingsGroup({ screenFocused = false }: { sc
       const attempt = localBrowser.current;
       localBrowser.current = null;
       if (attempt) void attempt.bridge.cancelVisible(attempt.id).catch(() => undefined);
-      if (live()) {
-        setLocalBrowserPending(false);
-        Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
-      }
+      if (live()) setLocalBrowserPending(false);
+      if (canPresent()) Alert.alert(t("Ошибка", "Error"), t("Проверка не выполнена.", "Check failed."));
     } finally {
       if (live()) {
         sharing.current = false;
