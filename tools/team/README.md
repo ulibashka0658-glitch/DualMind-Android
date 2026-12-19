@@ -27,7 +27,11 @@ python3 -B "$Q" history example-001
 python3 -B "$Q" note example-001 'Record sanitized evidence here' --kind decision
 ```
 
-Use `heartbeat ID TOKEN --lease 300` before half the lease has elapsed. On stop, cease dispatch and end live workers cooperatively. Use `finish ID TOKEN done|retry|blocked DETAIL`. Record diagnosis and change a precondition before retry. Three attempts total. After a crash run `recover`. Expired leases retain their slot and scope. Inspect the worktree, confirm termination and use `release ID EVIDENCE`, then `retry ID DIAGNOSIS` if appropriate. Scope locks are advisory for participating workers only.
+Only the supervisor creates tasks. Add `--parent example-001` to a new task's `add` command to record a delegation. The parent must be an existing root. Self-links, missing parents and grandchildren are rejected. The queue derives `depth` for `list` and successful `claim` results from the stored link. Roots, including pre-existing tasks, have a null `parent` and depth 0. Children have their parent's ID and depth 1. This records lineage without imposing a scheduling dependency. The queue cannot authenticate the caller or detect an omitted parent. The supervisor must still enforce the runtime delegation limit.
+
+Use `heartbeat ID TOKEN --lease 300` before half the lease has elapsed. On stop, cease dispatch and end live workers cooperatively. Use `finish ID TOKEN done|retry|blocked DETAIL`. Record diagnosis and change a precondition before retry. Three attempts total. Scope locks are advisory for participating workers only.
+
+After a crash run `recover` and `list`. Three expired leases occupy all three slots, so even a disjoint fourth task must wait. For each expired task, confirm the worker has stopped and inspect its worktree and partial diff before recording `release ID EVIDENCE`. Check `history ID` for the transition to blocked. Releasing one slot allows a new claim on a disjoint scope unless stopped. The other expired scopes remain reserved. Use `retry ID DIAGNOSIS` separately if the interrupted task should run again.
 
 ## Monitoring
 

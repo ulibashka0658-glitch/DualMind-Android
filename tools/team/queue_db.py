@@ -12,6 +12,9 @@ CREATE TABLE IF NOT EXISTS tasks(
  task_id TEXT PRIMARY KEY, executor TEXT NOT NULL, criteria TEXT NOT NULL,
  priority INTEGER NOT NULL, scope TEXT NOT NULL, status TEXT DEFAULT 'queued',
  attempts INTEGER DEFAULT 0, token TEXT, expires INTEGER);
+CREATE TABLE IF NOT EXISTS task_parents(
+ task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(task_id),
+ parent TEXT NOT NULL REFERENCES tasks(task_id) CHECK(parent <> task_id));
 CREATE TABLE IF NOT EXISTS events(
  id INTEGER PRIMARY KEY, task_id TEXT REFERENCES tasks, at INTEGER,
  attempt INTEGER, kind TEXT, detail TEXT);
@@ -77,6 +80,7 @@ def parse(argv=None):
             p.add_argument("criteria", type=nonempty)
             p.add_argument("--scope", action="append", required=True)
             p.add_argument("--priority", type=int, default=0)
+            p.add_argument("--parent", type=nonempty)
         if action in ("claim", "heartbeat"):
             p.add_argument("--lease", type=int, default=300)
         if action in ("finish", "heartbeat"):
@@ -115,13 +119,26 @@ def execute(db, args):
         return {"stopped": stopped}
     if action == "list":
         tasks = db.execute("""SELECT task_id,executor,criteria,priority,scope,status,
-            attempts,expires FROM tasks ORDER BY priority DESC,rowid""")
+            attempts,expires,parent,parent IS NOT NULL AS depth
+            FROM tasks LEFT JOIN task_parents USING(task_id)
+            ORDER BY priority DESC,tasks.rowid""")
         return {"stopped": stopped,
                 "tasks": [dict(row, scope=json.loads(row["scope"])) for row in tasks]}
     if action == "add":
+        if args.parent is not None:
+            if tid == args.parent:
+                raise ValueError("A task cannot be its own parent")
+            parent = db.execute("""SELECT parent FROM tasks LEFT JOIN task_parents
+                USING(task_id) WHERE task_id=?""", (args.parent,)).fetchone()
+            if parent is None:
+                raise ValueError("Unknown parent task")
+            if parent["parent"] is not None:
+                raise ValueError("Maximum task depth is one")
         db.execute("""INSERT INTO tasks(task_id,executor,criteria,priority,scope)
             VALUES(?,?,?,?,?)""", (tid, args.executor, args.criteria, args.priority,
                                     json.dumps(scope(args.scope))))
+        if args.parent is not None:
+            db.execute("INSERT INTO task_parents(task_id,parent) VALUES(?,?)", (tid, args.parent))
         log(tid, "created", args.criteria)
         return {"task_id": tid, "status": "queued"}
     if action in ("recover", "claim"):
@@ -137,8 +154,9 @@ def execute(db, args):
         active = db.execute("SELECT scope FROM tasks WHERE status IN ('running','expired')").fetchall()
         if stopped or len(active) >= 3:
             return {"task_id": None, "stopped": stopped}
-        candidates = db.execute("""SELECT * FROM tasks WHERE status='queued'
-            AND executor=? AND attempts<3 ORDER BY priority DESC,rowid""", (args.executor,))
+        candidates = db.execute("""SELECT tasks.*,parent,parent IS NOT NULL AS depth
+            FROM tasks LEFT JOIN task_parents USING(task_id) WHERE status='queued'
+            AND executor=? AND attempts<3 ORDER BY priority DESC,tasks.rowid""", (args.executor,))
         for row in candidates:
             paths = json.loads(row["scope"])
             if any(overlap(paths, json.loads(other[0])) for other in active):
@@ -149,6 +167,7 @@ def execute(db, args):
                 token=?,expires=? WHERE task_id=?""", (token, now + args.lease, tid))
             log(tid, "running", args.executor)
             return {"task_id": tid, "token": token, "criteria": row["criteria"],
+                    "parent": row["parent"], "depth": row["depth"],
                     "scope": paths, "attempt": row["attempts"] + 1, "expires": now + args.lease}
         return {"task_id": None}
 

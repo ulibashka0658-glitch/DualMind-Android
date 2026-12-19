@@ -20,9 +20,9 @@ class TeamQueueTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=tmp.name))
         self.path = Path(tmp.name) / "dualmind/team.sqlite3"
 
-    def add(self, name, scope=None, priority=0):
+    def add(self, name, scope=None, priority=0, parent=None):
         queue_db.main(["add", name, "qa", "green tests", "--scope", scope or name,
-                       "--priority", str(priority)])
+                       "--priority", str(priority)] + (["--parent", parent] if parent is not None else []))
 
     def claim(self):
         return queue_db.main(["claim", "qa", "--lease", "30"])
@@ -58,6 +58,34 @@ class TeamQueueTest(unittest.TestCase):
             jobs = list(pool.map(lambda _: self.claim()["task_id"], range(6)))
         self.assertEqual(jobs.count(None), 3)
         self.assertEqual(len(set(jobs) - {None}), 3)
+
+    def test_parent_depth_persists_and_rejects_invalid_chains(self):
+        self.add("root")
+        self.add("child", parent="root")
+        for parent in ("missing", "new", "child"):
+            with self.subTest(parent=parent), self.assertRaises(ValueError):
+                self.add("new", parent=parent)
+
+        # Read in a different process to check persistence and rejected inserts.
+        state = json.loads(subprocess.check_output([sys.executable, queue_db.__file__, "list"]))
+        expected = [("root", None, 0), ("child", "root", 1)]
+        for jobs in (state["tasks"], [self.claim(), self.claim()]):
+            self.assertEqual([(j["task_id"], j["parent"], j["depth"]) for j in jobs], expected)
+
+    def test_three_expired_leases_hold_capacity_until_inspected_release(self):
+        for task in ("a", "b", "c", "d"):
+            self.add(task)
+        with patch("queue_db.time.time", return_value=100):
+            self.assertEqual([self.claim()["task_id"] for _ in range(3)], ["a", "b", "c"])
+        with patch("queue_db.time.time", return_value=130):
+            self.assertCountEqual(queue_db.main(["recover"])["expired"], ["a", "b", "c"])
+            self.assertIsNone(self.claim()["task_id"])
+            evidence = "worker a stopped, partial diff inspected"
+            queue_db.main(["release", "a", evidence])
+            self.assertEqual(queue_db.main(["history", "a"])[-1]["detail"], evidence)
+            self.assertEqual(self.claim()["task_id"], "d")
+            states = {j["task_id"]: j["status"] for j in queue_db.main(["list"])["tasks"]}
+            self.assertEqual(states, {"a": "blocked", "b": "expired", "c": "expired", "d": "running"})
 
     def test_priority_and_scope(self):
         self.add("low", "app")
