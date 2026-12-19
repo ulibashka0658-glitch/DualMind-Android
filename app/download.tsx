@@ -35,6 +35,63 @@ function completesAndroidRange(headers: Record<string, string>, offset: number, 
     Number(match[2]) === size - 1 && Number(match[3]) === size;
 }
 
+const resumeKey = (url: string, path: string) => `dualmind-resume:${url}:${path}`;
+const validRevision = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{40}$/i.test(value);
+
+async function catalogRevision(repo: string, branch: string) {
+  if (validRevision(branch)) return branch;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(
+      `https://huggingface.co/api/models/${repo}/revision/${encodeURIComponent(branch)}?expand=sha`,
+      { signal: controller.signal },
+    );
+    if (response.ok) {
+      const { sha } = await response.json();
+      if (validRevision(sha)) return sha;
+    }
+  } catch {
+    // Metadata can be unavailable while a full download still works.
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function refuseResume(key: string): Promise<never> {
+  await AsyncStorage.removeItem(key);
+  throw new Error("Не удалось продолжить загрузку. Нажмите «Скачать», чтобы начать заново.");
+}
+
+// Resolve both files before starting either. A paused projector may belong to
+// an older commit even when the main model needs a fresh transfer.
+async function androidPlan(repo: string, branch: string, files: [string, string][]) {
+  let revision: string | undefined;
+  const offsets = new Map<string, string>();
+  for (const [url, path] of files) {
+    const key = resumeKey(url, path);
+    const saved = await AsyncStorage.getItem(key);
+    if (saved === null) continue;
+    let record;
+    try {
+      record = JSON.parse(saved);
+    } catch {
+      return refuseResume(key);
+    }
+    const offset = record?.offset;
+    const info = await FileSystem.getInfoAsync(path);
+    if (!validRevision(record?.revision) || (revision && revision !== record.revision) ||
+        typeof offset !== "string" || !info.exists || info.isDirectory ||
+        !Number.isSafeInteger(info.size) || info.size <= 0 || String(info.size) !== offset) {
+      return refuseResume(key);
+    }
+    revision = record.revision;
+    offsets.set(key, offset);
+  }
+  return { revision: revision ?? await catalogRevision(repo, branch), offsets };
+}
+
 function ModelDownload({ source }: { source: HuggingfaceModel }) {
   const { modelFiles, setModelFiles, modelKey, setModelKey, projectorFiles, setProjectorFiles, projectorKey, setProjectorKey, busy } = useLLM();
   const { colorScheme } = useSystem();
@@ -48,8 +105,13 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
   const [tag, setTag] = useState<string>(Object.keys(tags)[0]);
 
   // Holds the active download even across re-renders
-  const downloadRef = useRef<FileSystem.DownloadResumable | null>(null);
-  const projectorDownloadRef = useRef<FileSystem.DownloadResumable | null>(null);
+  const activeJob = useRef<{
+    job: FileSystem.DownloadResumable;
+    storageKey: string;
+    android: boolean;
+    revision?: string;
+    canSave: boolean;
+  } | null>(null);
 
   // Prevent setState after navigate-away / unmount
   const mountedRef = useRef(true);
@@ -74,11 +136,15 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
 
   const projectorFileName = useMemo(() => Array.isArray(tags[tag]) ? tags[tag][1] : undefined, [tags, tag]);
   const projectorUrl = useMemo(() => projectorFileName ? `https://huggingface.co/${repo}/resolve/${branch}/${projectorFileName}` : undefined, [repo, branch, projectorFileName]);
-  const projectorFilePath = useMemo(() => projectorFileName ? `${FileSystem.documentDirectory}${projectorFileName}` : undefined, [projectorFileName]);
+  const useNative = nativeDownloaderAvailable();
+  // Different catalog entries share filenames such as mmproj-BF16.gguf.
+  const prefix = !useNative && Platform.OS === "android" ? `${id}-${tag}-` : "";
+  const projectorFilePath = projectorFileName
+    ? `${FileSystem.documentDirectory}${prefix}${projectorFileName}` : undefined;
 
   const downloaded = !!modelFiles?.[currentKey] && (!projectorFileName || !!projectorFiles?.[currentKey]);
 
-  const useNative = nativeDownloaderAvailable();
+  const [restartOnStop, setRestartOnStop] = useState(false);
   const [nativeStatus, setNativeStatus] = useState("");
   const downloadModel = async (reattach = false) => {
     const selectionAtStart = latestCatalog.current;
@@ -95,6 +161,10 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
     pauseRequested.current = false;
     setIsDownloading(true);
     try {
+      const files: [string, string][] = [[modelUrl, modelFilePath]];
+      if (projectorUrl && projectorFilePath) files.push([projectorUrl, projectorFilePath]);
+      const plan = !useNative && Platform.OS === "android"
+        ? await androidPlan(repo, branch, files) : undefined;
       const transfer = async (url: string, path: string, update: (p: FileSystem.DownloadProgressData) => void, projector = false) => {
         if (useNative) {
           const filename = url.slice(url.lastIndexOf("/") + 1);
@@ -115,37 +185,40 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
             await new Promise<void>(resolve => setTimeout(resolve, 1000));
           }
         }
-        const storageKey = `dualmind-resume:${url}:${path}`;
-        const saved = await AsyncStorage.getItem(storageKey);
-        const existing = await FileSystem.getInfoAsync(path);
-        const resumeData = saved && existing.exists && !existing.isDirectory && existing.size ? saved : undefined;
-        // Android stores the decimal byte offset. iOS resume data is opaque.
-        const androidResume = Platform.OS === "android" && !!resumeData;
-        const offset = androidResume ? Number(resumeData) : 0;
-        const refuseResume = async (): Promise<never> => {
-          await AsyncStorage.removeItem(storageKey);
-          throw new Error("Не удалось продолжить загрузку. Нажмите «Скачать», чтобы начать заново.");
-        };
-        if (androidResume && (!Number.isSafeInteger(offset) || offset <= 0 ||
-            String(offset) !== resumeData || !existing.exists || existing.size !== offset)) {
-          return refuseResume();
+        const storageKey = resumeKey(url, path);
+        let resumeData = plan?.offsets.get(storageKey);
+        if (!plan) {
+          // iOS resume data is opaque.
+          const saved = await AsyncStorage.getItem(storageKey);
+          const existing = await FileSystem.getInfoAsync(path);
+          if (saved && existing.exists && !existing.isDirectory && existing.size) resumeData = saved;
         }
-        const job = FileSystem.createDownloadResumable(url, path, {}, p => {
+        const androidResume = !!plan && !!resumeData;
+        const offset = Number(resumeData);
+        const target = plan?.revision ? url.replace(`/resolve/${branch}/`, `/resolve/${plan.revision}/`) : url;
+        const job = FileSystem.createDownloadResumable(target, path, {}, p => {
+          const active = activeJob.current;
+          if (!active || active.job !== job || pauseRequested.current) return;
+          if (plan?.revision && !androidResume && !active.canSave && p.totalBytesWritten > 0) {
+            active.canSave = true;
+            if (mountedRef.current) setRestartOnStop(false);
+          }
           if (mountedRef.current) update(p);
         }, resumeData);
-        if (projector) projectorDownloadRef.current = job;
-        else downloadRef.current = job;
+        activeJob.current = { job, storageKey, android: !!plan, revision: plan?.revision, canSave: !plan };
+        if (mountedRef.current) setRestartOnStop(!!plan);
         const result = await (resumeData ? job.resumeAsync() : job.downloadAsync());
+        activeJob.current = null;
         if (pauseRequested.current && !result) return undefined;
-        if (androidResume && result && result.status !== 206) return refuseResume();
+        if (androidResume && result && result.status !== 206) return refuseResume(storageKey);
         if (!result || (result.status !== 200 && !(resumeData && result.status === 206))) throw new Error("Download HTTP status: " + (result?.status ?? "no result"));
         const info = await FileSystem.getInfoAsync(result.uri);
         if (!info.exists || info.isDirectory || !info.size) {
-          if (androidResume) return refuseResume();
+          if (androidResume) return refuseResume(storageKey);
           throw new Error("Downloaded file missing or empty");
         }
         if (androidResume && !completesAndroidRange(result.headers ?? {}, offset, info.size)) {
-          return refuseResume();
+          return refuseResume(storageKey);
         }
         // The appended bytes invalidate the old offset even if the GGUF check fails.
         if (androidResume) await AsyncStorage.removeItem(storageKey);
@@ -182,8 +255,7 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
       if (mountedRef.current) Alert.alert("Ошибка загрузки / Download error", error instanceof Error ? error.message.replace(/https?:\/\/\S+/g, "[URL]") : "Unknown error");
     } finally {
       await pausePending.current;
-      downloadRef.current = null;
-      projectorDownloadRef.current = null;
+      activeJob.current = null;
       activeKeyRef.current = null;
       activeTransfers.delete(modelFilePath);
       if (projectorFilePath) activeTransfers.delete(projectorFilePath);
@@ -214,18 +286,24 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
   }, [useNative, downloaded, currentKey, modelUrl, modelFileName]);
 
   const pauseDownload = async () => {
-    const projector = projectorDownloadRef.current;
-    const job = projector ?? downloadRef.current;
-    if (!job || pauseRequested.current) return;
+    const active = activeJob.current;
+    if (!active || pauseRequested.current) return;
+    const { job, storageKey, android, revision, canSave } = active;
     pauseRequested.current = true;
     let finishPause!: () => void;
     pausePending.current = new Promise<void>(resolve => { finishPause = resolve; });
     try {
       const state = await job.pauseAsync();
+      // Expo can append an HTTP 200 error or full body before exposing the
+      // status. A second pause cannot prove the appended range was valid.
+      if (android && (!revision || !canSave || !state.resumeData)) {
+        await AsyncStorage.removeItem(storageKey);
+        if (mountedRef.current) Alert.alert("Загрузка остановлена", "Следующая загрузка начнётся заново.");
+        return;
+      }
       if (!state.resumeData) throw new Error("Resume data unavailable");
-      const url = projector ? projectorUrl : modelUrl;
-      const path = projector ? projectorFilePath : modelFilePath;
-      await AsyncStorage.setItem(`dualmind-resume:${url}:${path}`, state.resumeData);
+      await AsyncStorage.setItem(storageKey, android
+        ? JSON.stringify({ offset: state.resumeData, revision }) : state.resumeData);
       if (mountedRef.current) Alert.alert("Загрузка приостановлена", "Нажмите скачивание для продолжения.");
     } catch (error) {
       pauseRequested.current = false;
@@ -408,7 +486,7 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
         </Text>
       )}
 
-      {isDownloading && !useNative && progress && <TouchableOpacity onPress={pauseDownload}><Text style={styles.textButton}>Пауза</Text></TouchableOpacity>}
+      {isDownloading && !useNative && progress && <TouchableOpacity onPress={pauseDownload}><Text style={styles.textButton}>{restartOnStop ? "Остановить без сохранения" : "Пауза"}</Text></TouchableOpacity>}
 
       {!isDownloading && !downloaded && (
         <MaterialIconButton

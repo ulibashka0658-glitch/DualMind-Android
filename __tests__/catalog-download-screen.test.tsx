@@ -12,13 +12,17 @@ const mockUnlink = jest.fn<Promise<void>, [string]>();
 const mockSelectModel = jest.fn();
 const mockSelectProjector = jest.fn();
 const mockRememberProjector = jest.fn();
-const mockResume = jest.fn<Promise<{ status: number; uri: string; headers?: Record<string, string> }>, [string]>();
-const mockDownload = jest.fn<Promise<{ status: number; uri: string }>, [string]>();
+const mockResume = jest.fn<Promise<{ status: number; uri: string; headers?: Record<string, string> } | undefined>, [string]>();
+const mockDownload = jest.fn<Promise<{ status: number; uri: string } | undefined>, [string]>();
 let mockSavedData = "saved";
 let mockInitialSize: number | undefined;
+const mockSetItem = jest.fn();
+const mockStart = jest.fn();
+const mockPause = jest.fn();
 const mockRemoveItem = jest.fn();
 let mockResumeKey: string | undefined;
 let mockProjector = false;
+let mockSkipProjectorProgress = false;
 let mockNativeAvailable = true;
 let mockFileSize = 12;
 let mockVersion = 3;
@@ -46,6 +50,7 @@ jest.mock("@/components/buttons/icon-button", () => ({
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 jest.mock("@react-native-async-storage/async-storage", () => ({
   getItem: async (key: string) => key === mockResumeKey ? mockSavedData : null,
+  setItem: (key: string, value: string) => mockSetItem(key, value),
   removeItem: (key: string) => mockRemoveItem(key),
 }));
 jest.mock("expo-file-system/legacy", () => ({
@@ -56,10 +61,18 @@ jest.mock("expo-file-system/legacy", () => ({
       ? mockInitialSize
       : mockProjector && uri.endsWith("/q.gguf") ? 24 : mockFileSize,
   }),
-  createDownloadResumable: (_url: string, uri: string) => ({
-    downloadAsync: () => mockDownload(uri),
-    resumeAsync: () => mockResume(uri),
-  }),
+  createDownloadResumable: (url: string, uri: string, _: unknown, progress: (value: { totalBytesWritten: number; totalBytesExpectedToWrite: number }) => void, data?: string) => {
+    mockStart(url, data);
+    const report = () => progress({ totalBytesWritten: 10, totalBytesExpectedToWrite: 24 });
+    return {
+      pauseAsync: mockPause,
+      downloadAsync: () => {
+        if (!mockSkipProjectorProgress || uri.endsWith("/q.gguf")) report();
+        return mockDownload(uri);
+      },
+      resumeAsync: () => { report(); return mockResume(uri); },
+    };
+  },
   EncodingType: { Base64: "base64" },
   readAsStringAsync: async (uri: string, opts: { position: number; length: number }) => {
     const bytes = Buffer.alloc(mockProjector && uri.endsWith("/q.gguf") ? 24 : mockFileSize);
@@ -94,6 +107,7 @@ beforeEach(() => {
   mockInitialSize = undefined;
   mockDownload.mockImplementation(async uri => ({ status: 200, uri }));
   mockProjector = false;
+  mockSkipProjectorProgress = false;
   mockNativeAvailable = true;
   mockFileSize = 12;
   mockVersion = 3;
@@ -300,18 +314,22 @@ it.each(["q.gguf", "projector.gguf"])("keeps opaque iOS resume data when HTTP 20
 
 describe("Android Expo fallback with a saved byte offset", () => {
   const uri = "file:///test/q.gguf";
+  const sha = "a".repeat(40);
+  const pinned = `https://huggingface.co/example/model/resolve/${sha}/`;
+  const token = (offset: string, revision = sha) => JSON.stringify({ offset, revision });
   const storageKey = `dualmind-resume:https://huggingface.co/example/model/resolve/main/q.gguf:${uri}`;
 
   beforeEach(() => {
     jest.replaceProperty(Platform, "OS", "android");
     mockNativeAvailable = false;
     mockInitialSize = 10;
-    mockSavedData = "10";
+    mockSavedData = token("10");
+    jest.spyOn(global, "fetch").mockResolvedValue({ ok: true, json: async () => ({ sha }) } as Response);
     mockResumeKey = storageKey;
     mockFileSize = 24;
   });
 
-  it.each(["9", "10.0", "bogus", "9007199254740992"])(
+  it.each(["10", "bogus", token("9"), token("10.0"), token("9007199254740992"), token("10", "../main")])(
     "stops before a request on invalid saved offset %s and permits an explicit clean retry",
     async saved => {
       mockSavedData = saved;
@@ -334,6 +352,73 @@ describe("Android Expo fallback with a saved byte offset", () => {
       expect(mockResume).not.toHaveBeenCalled();
     },
   );
+
+  it("uses the paused projector revision for both files even if main moved", async () => {
+    mockProjector = true;
+    mockResumeKey = storageKey.replace("q.gguf", "projector.gguf")
+      .replace("/test/q.gguf", "/test/fixture-Q4-projector.gguf");
+    mockFileSize = 10;
+    mockResume.mockImplementation(async uri => {
+      mockFileSize = 24;
+      return { status: 206, uri, headers: { "content-range": "bytes 10-23/24" } };
+    });
+    jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    render(<Harness />);
+    fireEvent.press(screen.getByText("Скачать модели"));
+    fireEvent.press(screen.getByTestId("download"));
+    await waitFor(() => expect(mockSelectModel).toHaveBeenCalledWith(catalogKey));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mockStart.mock.calls).toEqual([[pinned + "q.gguf", undefined], [pinned + "projector.gguf", "10"]]);
+  });
+
+  it("does not save a stale projector length before the first projector bytes", async () => {
+    mockProjector = true;
+    mockSkipProjectorProgress = true;
+    mockResumeKey = undefined;
+    let stop!: () => void;
+    const pending = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
+    mockDownload.mockImplementation(async uri => uri.endsWith("/q.gguf") ? { status: 200, uri } : pending);
+    mockPause.mockImplementation(async () => { stop(); return { resumeData: "10" }; });
+    const alerts = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    render(<Harness />);
+    fireEvent.press(screen.getByText("Скачать модели"));
+    fireEvent.press(screen.getByTestId("download"));
+    await waitFor(() => expect(mockDownload).toHaveBeenCalledWith("file:///test/fixture-Q4-projector.gguf"));
+    fireEvent.press(screen.getByText("Остановить без сохранения"));
+    await waitFor(() => expect(alerts).toHaveBeenCalled());
+    expect(mockSetItem).not.toHaveBeenCalled();
+    expect(mockSelectModel).not.toHaveBeenCalled();
+  });
+
+  it.each(["pinned", "offline", "resuming", "invalid"])("saves only safe pause data for %s", async mode => {
+    const available = mode === "pinned";
+    const resuming = mode === "resuming";
+    if (!resuming) mockResumeKey = undefined;
+    if (mode === "invalid") jest.mocked(fetch).mockResolvedValueOnce({
+      ok: true, json: async () => ({ sha: "../main" }),
+    } as Response);
+    if (mode === "offline") jest.mocked(fetch).mockRejectedValueOnce(new Error("offline"));
+    let stop!: () => void;
+    const pending = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
+    if (resuming) mockResume.mockReturnValue(pending);
+    else mockDownload.mockReturnValue(pending);
+    mockPause.mockImplementation(async () => { stop(); return { resumeData: "10" }; });
+    const alerts = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    render(<Harness />);
+    fireEvent.press(screen.getByText("Скачать модели"));
+    fireEvent.press(screen.getByTestId("download"));
+    fireEvent.press(await screen.findByText(available ? "Пауза" : "Остановить без сохранения"));
+    await waitFor(() => expect(alerts).toHaveBeenCalled());
+    expect(fetch).toHaveBeenCalledTimes(resuming ? 0 : 1);
+    expect(mockStart).toHaveBeenCalledWith(available || resuming ? pinned + "q.gguf" :
+      "https://huggingface.co/example/model/resolve/main/q.gguf", resuming ? "10" : undefined);
+    if (available) expect(mockSetItem).toHaveBeenCalledWith(storageKey, token("10"));
+    else {
+      expect(mockSetItem).not.toHaveBeenCalled();
+      expect(mockRemoveItem).toHaveBeenCalledWith(storageKey);
+    }
+    expect(mockSelectModel).not.toHaveBeenCalled();
+  });
 
   async function attempt(status: number, range?: string) {
     mockResume.mockResolvedValue({ uri, status, headers: range ? { "cOnTeNt-RaNgE": range } : {} });
@@ -361,6 +446,8 @@ describe("Android Expo fallback with a saved byte offset", () => {
 
   it("accepts a complete matching range with a mixed-case header name", async () => {
     await attempt(206, "bytes 10-23/24");
+    expect(mockStart).toHaveBeenCalledWith(pinned + "q.gguf", "10");
+    expect(fetch).not.toHaveBeenCalled();
     expect(mockModels.modelFiles).toEqual({ [catalogKey]: uri });
     expect(mockSelectModel).toHaveBeenCalledWith(catalogKey);
   });
