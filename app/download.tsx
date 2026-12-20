@@ -131,6 +131,16 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
         await AsyncStorage.removeItem(storageKey);
         return result.uri;
       };
+      // A competing delete may finish before importCompleted returns its URI.
+      // Recheck all native results while their reservations are held, before either setter.
+      const validateImports = async (...paths: string[]) => {
+        for (const path of paths) {
+          const info = await FileSystem.getInfoAsync(path);
+          if (!info.exists || info.isDirectory || !Number.isSafeInteger(info.size) || info.size <= 0) {
+            throw new Error("Imported file missing or invalid");
+          }
+        }
+      };
       const uri = await transfer(modelUrl, modelFilePath, setProgress);
       if (!uri || pauseRequested.current) return;
       reserveResult(uri);
@@ -140,8 +150,11 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
         const projectorUri = await transfer(projectorUrl, projectorFilePath, setProjectorProgress, true);
         if (!projectorUri || pauseRequested.current) return;
         reserveResult(projectorUri);
+        if (useNative) await validateImports(uri, projectorUri);
         setProjectorFiles(prev => ({ ...prev, [currentKey]: projectorUri }));
         hasProjector = true;
+      } else if (useNative) {
+        await validateImports(uri);
       }
       setModelFiles(prev => ({ ...prev, [currentKey]: uri }));
 

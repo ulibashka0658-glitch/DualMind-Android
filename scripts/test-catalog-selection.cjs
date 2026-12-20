@@ -90,3 +90,39 @@ test("failed projector import releases model and preserves unrelated locks", asy
   assert.deepEqual(f.writes, []);
   assert.deepEqual(f.errors, ["import failed"]);
 });
+for (const [label, target, info, single, reattach] of [
+  ["missing model", model, { exists: false }, false, false],
+  ["missing projector", projector, { exists: false }, false, true],
+  ["missing standalone model", model, { exists: false }, true, true],
+  ["empty model", model, { exists: true, size: 0 }, true, false],
+  ["invalid projector size", projector, { exists: true, size: -1 }, false, false],
+  ["directory", projector, { exists: true, size: 16, isDirectory: true }, false, false],
+]) {
+  test("native validation before catalog writes: " + label, async () => {
+    const f = fixture(["other"]);
+    if (single) f.ctx.projectorUrl = f.ctx.projectorFilePath = undefined;
+    const locks = f.ctx.activeTransfers;
+    const imported = f.ctx.nativeDownloads.importCompleted;
+    const files = new Map();
+    f.ctx.nativeDownloads.importCompleted = async key => {
+      const uri = await imported(key);
+      files.set(uri, { exists: true, size: 16 });
+      if (uri === target) {
+        // A competing delete finishes before the native result reaches JS.
+        locks.add(uri);
+        await Promise.resolve();
+        files.set(uri, info);
+        locks.delete(uri);
+      }
+      return uri;
+    };
+    f.ctx.FileSystem.getInfoAsync = async uri => {
+      assert.ok(locks.has(model) && (single || locks.has(projector)));
+      assert.deepEqual(f.writes, []);
+      return files.get(uri);
+    };
+    await f.run(reattach);
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(f.errors, ["Imported file missing or invalid"]);
+  });
+}
