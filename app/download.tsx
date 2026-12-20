@@ -565,7 +565,15 @@ function Download() {
                 {key.endsWith("(local)") ? " • импортирована" : " • скачана"}
               </Text>
               <TouchableOpacity accessibilityRole="button" disabled={busy || deleting || !setModelKey || (modelKey === key && ready)}
-                onPress={() => { if (!deletingRef.current) { setProjectorKey?.(projectorFiles?.[key] ? key : undefined); setModelKey?.(key); } }}
+                onPress={() => {
+                  const latest = currentLibrary.current;
+                  const uri = latest.modelFiles?.[key];
+                  const projector = latest.projectorFiles?.[key];
+                  if (deletingRef.current || latest.busy || !setModelKey || !uri ||
+                    activeTransfers.has(uri) || (projector && activeTransfers.has(projector))) return;
+                  setProjectorKey?.(projector ? key : undefined);
+                  setModelKey(key);
+                }}
                 style={{ padding: 12, borderRadius: 12, backgroundColor: colorScheme.primaryContainer, opacity: busy ? 0.5 : 1 }}>
                 <Text style={{ color: colorScheme.onPrimaryContainer }}>{modelKey === key ? (busy ? "Загрузка / ожидание" : ready ? "Активна" : "Загрузить в память") : "Выбрать модель"}</Text>
               </TouchableOpacity>

@@ -126,3 +126,39 @@ for (const [label, target, info, single, reattach] of [
     assert.deepEqual(f.errors, ["Imported file missing or invalid"]);
   });
 }
+
+// Exercise the actual inline library button, including locks acquired after render.
+const button = source.indexOf("(modelKey === key && ready)}");
+const from = source.indexOf("onPress={", button);
+const to = source.indexOf("}\n", from);
+assert.ok(button >= 0 && from > button && to > from);
+const press = source.slice(from + "onPress={".length, to);
+for (const [label, lock, expected] of [
+  ["model URI shared under another key", model, []],
+  ["projector URI", projector, []],
+  ["independent transfer", "file:///native/39.gguf", [["p", "alias"], ["m", "alias"]]],
+  ["free", null, [["p", "alias"], ["m", "alias"]]],
+]) {
+  test("library selection: " + label, () => {
+    const { ctx, writes } = fixture();
+    const library = { busy: false, modelFiles: { alias: model }, projectorFiles: { alias: projector } };
+    const choose = runInNewContext(press, { ...ctx, ...library, key: "alias",
+      currentLibrary: { current: library }, deletingRef: { current: false } });
+    if (lock) ctx.activeTransfers.add(lock);
+    choose();
+    assert.deepEqual(writes, expected);
+    assert.deepEqual([...ctx.activeTransfers], lock ? [lock] : []);
+  });
+}
+test("library rechecks the latest binding and clears the previous projector on retry", () => {
+  const { ctx, writes } = fixture([model]);
+  const currentLibrary = { current: { busy: false, modelFiles: { a: "old" }, projectorFiles: {} } };
+  const choose = runInNewContext(press, { ...ctx, ...currentLibrary.current, key: "a",
+    currentLibrary, deletingRef: { current: false } });
+  currentLibrary.current = { ...currentLibrary.current, modelFiles: { a: model } };
+  choose();
+  assert.deepEqual(writes, []);
+  ctx.activeTransfers.delete(model);
+  choose();
+  assert.deepEqual(writes, [["p", undefined], ["m", "a"]]);
+});
