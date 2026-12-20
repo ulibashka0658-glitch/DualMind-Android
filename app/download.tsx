@@ -224,8 +224,14 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
           latest.modelKey === currentKey || latest.projectorKey === currentKey ||
           latest.modelFiles?.[currentKey] !== existing ||
           latest.projectorFiles?.[currentKey] !== existingProjector ||
-          activeKeyRef.current || activeTransfers.has(modelFilePath) ||
-          (projectorFilePath && activeTransfers.has(projectorFilePath))) return;
+          activeKeyRef.current) return;
+        // A native import can live at a different URI from the Expo download path.
+        const deletePaths = new Set([modelFilePath, existing]);
+        if (projectorFilePath) deletePaths.add(projectorFilePath);
+        if (existingProjector) deletePaths.add(existingProjector);
+        for (const path of deletePaths) {
+          if (activeTransfers.has(path)) return;
+        }
         const targetUris = [existing, existingProjector].filter(Boolean);
         const shared = (uris = targetUris) => {
           const state = latestCatalog.current;
@@ -237,8 +243,7 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
           return;
         }
         activeKeyRef.current = currentKey;
-        activeTransfers.add(modelFilePath);
-        if (projectorFilePath) activeTransfers.add(projectorFilePath);
+        for (const path of deletePaths) activeTransfers.add(path);
 
         void (async () => {
           try {
@@ -281,8 +286,7 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
             if (mountedRef.current) Alert.alert("Не удалось удалить модель");
           } finally {
             activeKeyRef.current = null;
-            activeTransfers.delete(modelFilePath);
-            if (projectorFilePath) activeTransfers.delete(projectorFilePath);
+            for (const path of deletePaths) activeTransfers.delete(path);
           }
         })();
       } },
