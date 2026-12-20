@@ -79,8 +79,16 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
       return;
     }
     activeKeyRef.current = currentKey;
-    activeTransfers.add(modelFilePath);
-    if (projectorFilePath) activeTransfers.add(projectorFilePath);
+    const ownedPaths = new Set([modelFilePath]);
+    if (projectorFilePath) ownedPaths.add(projectorFilePath);
+    for (const path of ownedPaths) activeTransfers.add(path);
+    // Imported files can have a different URI from their planned Expo path.
+    const reserveResult = (uri: string) => {
+      if (ownedPaths.has(uri)) return;
+      if (activeTransfers.has(uri)) throw new Error("File is in use");
+      activeTransfers.add(uri);
+      ownedPaths.add(uri);
+    };
     pauseRequested.current = false;
     setIsDownloading(true);
     try {
@@ -125,11 +133,13 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
       };
       const uri = await transfer(modelUrl, modelFilePath, setProgress);
       if (!uri || pauseRequested.current) return;
+      reserveResult(uri);
       let hasProjector = false;
       if (projectorUrl && projectorFilePath) {
         if (!setProjectorFiles || !setProjectorKey) throw new Error("Projector storage unavailable");
         const projectorUri = await transfer(projectorUrl, projectorFilePath, setProjectorProgress, true);
         if (!projectorUri || pauseRequested.current) return;
+        reserveResult(projectorUri);
         setProjectorFiles(prev => ({ ...prev, [currentKey]: projectorUri }));
         hasProjector = true;
       }
@@ -155,8 +165,7 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
       downloadRef.current = null;
       projectorDownloadRef.current = null;
       activeKeyRef.current = null;
-      activeTransfers.delete(modelFilePath);
-      if (projectorFilePath) activeTransfers.delete(projectorFilePath);
+      for (const path of ownedPaths) activeTransfers.delete(path);
       if (mountedRef.current) {
         setIsDownloading(false);
         setProgress(undefined);
@@ -294,18 +303,16 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
   };
 
   const selectModel = () => {
-    if (activeKeyRef.current || activeTransfers.has(modelFilePath)) return;
     const existing = modelFiles?.[currentKey];
+    const projector = projectorFiles?.[currentKey];
+    if (activeKeyRef.current || [modelFilePath, projectorFilePath, existing, projector]
+      .some(path => path && activeTransfers.has(path))) return;
     if (!existing) {
       console.warn("Model file not found, cannot select");
       return;
     }
     setModelKey?.(currentKey);
-    if (projectorFiles?.[currentKey]) {
-      setProjectorKey?.(currentKey);
-    } else {
-      setProjectorKey?.(undefined);
-    }
+    setProjectorKey?.(projector ? currentKey : undefined);
   };
 
   useEffect(() => {
