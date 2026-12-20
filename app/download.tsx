@@ -227,8 +227,12 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
           activeKeyRef.current || activeTransfers.has(modelFilePath) ||
           (projectorFilePath && activeTransfers.has(projectorFilePath))) return;
         const targetUris = [existing, existingProjector].filter(Boolean);
-        if ([latest.modelFiles, latest.projectorFiles].some(files =>
-          Object.entries(files ?? {}).some(([key, uri]) => key !== currentKey && targetUris.includes(uri)))) {
+        const shared = (uris = targetUris) => {
+          const state = latestCatalog.current;
+          return [state.modelFiles, state.projectorFiles].some(files =>
+            Object.entries(files ?? {}).some(([key, uri]) => key !== currentKey && uris.includes(uri)));
+        };
+        if (shared()) {
           Alert.alert("Удаление недоступно", "Этот файл используется другой моделью.");
           return;
         }
@@ -240,9 +244,9 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
           try {
             if (useNative) await forgetCatalogNativeTransfers(nativeDownloads.cancel, currentKey, modelUrl, projectorUrl);
             const current = latestCatalog.current;
-            if (!mountedRef.current || current.busy || current.modelKey === currentKey ||
+            if (!mountedRef.current || current.currentKey !== currentKey || current.busy || current.modelKey === currentKey ||
               current.projectorKey === currentKey || current.modelFiles?.[currentKey] !== existing ||
-              current.projectorFiles?.[currentKey] !== existingProjector) {
+              current.projectorFiles?.[currentKey] !== existingProjector || shared()) {
               if (mountedRef.current) Alert.alert("Состояние модели изменилось. Файлы не удалены.");
               return;
             }
@@ -254,6 +258,16 @@ function ModelDownload({ source }: { source: HuggingfaceModel }) {
               return updated;
             });
             if (existingProjector) {
+              // The model deletion yielded. Recheck the projector against the latest visible catalog.
+              const next = latestCatalog.current;
+              const modelUri = next.modelFiles?.[currentKey];
+              if (!mountedRef.current || next.currentKey !== currentKey || next.busy ||
+                next.modelKey === currentKey || next.projectorKey === currentKey ||
+                (modelUri !== undefined && modelUri !== existing) ||
+                next.projectorFiles?.[currentKey] !== existingProjector || shared([existingProjector])) {
+                if (mountedRef.current) Alert.alert("Модель удалена. Файл проектора сохранён.");
+                return;
+              }
               await FileSystem.deleteAsync(existingProjector, { idempotent: true });
               setProjectorFiles?.(prev => {
                 if (prev?.[currentKey] !== existingProjector) return prev;
