@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { MessageNode } from "message-nodes";
 import { createContext, Dispatch, SetStateAction, useContext, useEffect, useRef, useState } from "react";
-import { pickModelFile, pickProjectorFile } from "./llama";
+import { LlamaReleaseError, pickModelFile, pickProjectorFile } from "./llama";
 import { LanguageModelDefinitions } from "./providers";
 import { useLanguageModelSettings } from "./settings";
 import { LanguageModelClient, LanguageModelContextProps, LanguageModelDefinition, LanguageModelSetting, LanguageModelType, LanguageModelTypes } from "./types";
@@ -125,7 +125,11 @@ export function LanguageModelProvider({ children }: { children: React.ReactNode 
           setSession({ definition, connection, client: result, models: [], vision: {} });
         }
       })()
-        .catch((error) => console.error(`Error connecting to ${type}:`, error))
+        .catch((error) => {
+          // Even a cancelled connection must report failed cleanup to the next waiter.
+          if (error instanceof LlamaReleaseError) releaseFailed.current = true;
+          console.error(`Error connecting to ${type}:`, error);
+        })
         .finally(() => {
           if (!cancelled) setConnecting(false);
         });

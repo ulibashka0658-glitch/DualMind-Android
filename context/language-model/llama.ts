@@ -5,6 +5,18 @@ import { initLlama, loadLlamaModelInfo, RNLlamaOAICompatibleMessage } from 'llam
 import { MessageNode } from 'message-nodes';
 import { LanguageModelClient, LanguageModelSettings } from "./types";
 
+export class LlamaReleaseError extends Error {
+  readonly initError: unknown;
+  readonly releaseError: unknown;
+
+  constructor(initError: unknown, releaseError: unknown) {
+    super("Projector initialization and model release failed");
+    this.name = "LlamaReleaseError";
+    this.initError = initError;
+    this.releaseError = releaseError;
+  }
+}
+
 async function measureLlama<T>(operation: string, run: () => Promise<T>): Promise<T> {
   const started = performance.now();
   let success = false;
@@ -186,7 +198,11 @@ export async function connectLlama(
       const support = await llama.getMultimodalSupport();
       imagesSupported = support.vision;
     } catch (error) {
-      await llama.release();
+      try {
+        await llama.release();
+      } catch (releaseError) {
+        throw new LlamaReleaseError(error, releaseError);
+      }
       throw error;
     }
   }
